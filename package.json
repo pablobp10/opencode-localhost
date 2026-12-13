@@ -1,6 +1,6 @@
 {
   "name": "opencode-localhost",
-  "version": "0.7.1",
+  "version": "0.0.1",
   "description": "Run local models in opencode. llama.cpp as a provider, with live GPU, VRAM and CPU telemetry in the sidebar.",
   "keywords": [
     "opencode",
@@ -17,35 +17,26 @@
   "author": "dushyant30suthar",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/dushyant30suthar/opencode-localhost.git"
+    "url": "git+https://github.com/pablobp10/opencode-localhost.git"
   },
-  "homepage": "https://github.com/dushyant30suthar/opencode-localhost#readme",
-  "bugs": "https://github.com/dushyant30suthar/opencode-localhost/issues",
+  "homepage": "https://github.com/pablobp10/opencode-localhost#readme",
+  "bugs": {
+    "url": "https://github.com/pablobp10/opencode-localhost/issues"
+  },
   "type": "module",
-  "bin": {
-    "localhostctl": "src/cli/index.ts"
-  },
   "exports": {
-    "./server": "./src/server/index.ts",
-    "./tui": "./src/tui/index.tsx",
-    "./cli": "./src/cli/index.ts"
+    ".": "./dist/server.js"
   },
   "files": [
-    "src",
-    "tsconfig.json",
+    "dist",
     "README.md",
     "LICENSE"
   ],
   "devDependencies": {
-    "@opencode-ai/plugin": "^1.18.4",
     "@types/node": "^26.1.1",
     "typescript": "^7.0.2"
   },
   "engines": {
     "node": ">=22"
-  },
-  "dependencies": {
-    "@opentui/solid": "^0.4.5",
-    "solid-js": "^1.9.0"
   }
 }
