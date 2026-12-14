@@ -317,4 +317,4 @@ const server = async () => ({
   },
 })
 
-export default { id: "opencode-localhost", server }
+export default { id: "opencode-localhost", setup: server }

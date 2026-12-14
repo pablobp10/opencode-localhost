@@ -1,6 +1,6 @@
 {
   "name": "@pablobp10/opencode-localhost",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Run local models in opencode. llama.cpp as a provider, with live GPU, VRAM and CPU telemetry in the sidebar.",
   "keywords": [
     "opencode",
@@ -25,15 +25,28 @@
   },
   "type": "module",
   "exports": {
-    ".": "./dist/server.js"
+    ".": "./dist/server.js",
+    "./tui": "./dist/tui.js"
   },
   "files": [
     "dist",
     "README.md",
     "LICENSE"
   ],
+  "dependencies": {
+    "@opencode/plugin": "^2.5.1"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
+  },
   "devDependencies": {
+    "@opentui/core": "^0.9.17",
+    "@opentui/solid": "^0.9.17",
     "@types/node": "^26.1.1",
+    "esbuild": "^0.28.2",
+    "solid-js": "^1.9.12",
     "typescript": "^7.0.2"
   },
   "engines": {
