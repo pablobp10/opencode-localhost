@@ -201,15 +201,19 @@ export function detailOf(backend: BackendPanel, throughput?: number) {
 export function Model(props: { t: Tokens; data: PanelData; stacked?: boolean; onChange?: () => void }) {
   const withModel = createMemo(() => props.data.backends.filter((backend) => backend.loaded))
   const grouped = createMemo(() => withModel().length > 1)
+  // A GPU-less host (CPU-only, Termux) has no gpus[0]; the JSX below is
+  // evaluated eagerly, so it must be safe before any <Show> guard runs.
+  const vram = () => {
+    const gpu = props.data.gpus[0]
+    return gpu ? `VRAM ${gib(gpu.usedMiB)}/${gib(gpu.totalMiB)}G` : undefined
+  }
   return (
     <box flexDirection="column">
       <Show when={props.stacked}>
         <text fg={props.t.muted}>MODEL</text>
       </Show>
-      <Show when={props.data.gpus.length > 0 && withModel().length > 0}>
-        <text fg={props.t.muted} wrapMode="none">
-          {`VRAM ${gib(props.data.gpus[0].usedMiB)}/${gib(props.data.gpus[0].totalMiB)}G`}
-        </text>
+      <Show when={vram() && withModel().length > 0}>
+        <text fg={props.t.muted} wrapMode="none">{vram()}</text>
       </Show>
       <Show
         when={withModel().length > 0}

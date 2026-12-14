@@ -5,3 +5,5 @@ dist/
 bun.lock
 .idea/
 dist/
+test/tui-stubbed.mjs
+test/tui-dist-stubbed.mjs
