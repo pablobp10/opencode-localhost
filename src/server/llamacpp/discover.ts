@@ -35,10 +35,15 @@ export function quantOf(filename: string): string | undefined {
 }
 
 function nameFor(relative: string[], filename: string, multiple: boolean): string {
-  const base = relative.length > 0 ? relative.join("/").replace(/-GGUF$/i, "") : "models"
+  const stem = filename.replace(/\.gguf$/i, "")
+  // A flat directory has no path to name a model by, and "models:Q4_K_M" is not
+  // a name: it says nothing about which model it is and collides with every
+  // other Q4_K_M file. The file's own stem is the only unique thing there.
+  if (relative.length === 0) return stem
+  const base = relative.join("/").replace(/-GGUF$/i, "")
   if (!multiple) return base
   const quant = quantOf(filename)
-  return `${base}:${quant ?? filename.replace(/\.gguf$/i, "")}`
+  return `${base}:${quant ?? stem}`
 }
 
 async function walk(dir: string, relative: string[], out: Found[]): Promise<void> {
@@ -83,7 +88,11 @@ export async function scan(root: string): Promise<LocalModel[]> {
     const multiple = group.files.length > 1
     for (const file of group.files) {
       let id = nameFor(group.relative, file, multiple)
-      if (taken.has(id)) id = nameFor(group.relative, file, true)
+      // A flat directory has no path to tell two models apart, so the quant is
+      // all the first name carries: three different Q4_K_M models would all be
+      // "models:Q4_K_M" and two of them silently dropped. Fall back to the
+      // file's own stem, which is unique by construction.
+      if (taken.has(id)) id = file.replace(/\.gguf$/i, "")
       if (taken.has(id)) continue
       taken.add(id)
       models.push({
