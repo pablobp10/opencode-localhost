@@ -143,7 +143,8 @@ export default Plugin.define({
         return null
       },
     })
-    const strip = context.ui.slot({ append: "home.footer.status", render: () => <StatusStrip context={context} /> })
+    // No home.footer.status claim: the strip repeats what the panel below it
+    // already shows (provider state and loaded model) on the same screen.
     const home = context.ui.slot({ append: "home.footer", render: () => <HomePanel context={context} /> })
     const sidebar = context.ui.slot({ append: "sidebar.content", render: () => <SidebarPanel context={context} /> })
     const details = context.ui.slot({
@@ -156,7 +157,6 @@ export default Plugin.define({
     })
     return () => {
       app()
-      strip()
       home()
       sidebar()
       details()
