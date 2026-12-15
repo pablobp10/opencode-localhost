@@ -103,15 +103,18 @@ function ProviderEntry(props: { t: Tokens; backend: BackendPanel; busy?: boolean
   const actionable = () => status().state === "running" || status().state === "stopped"
   return (
     <box flexDirection="column">
-      <text fg={props.t.base} wrapMode="word">
-        {props.backend.name}
-      </text>
       <box flexDirection="row">
-        <text fg={statusColor(props.t, status().state)}>{`${glyph(status().state)} `}</text>
+        <text fg={props.t.base} wrapMode="word">
+          {props.backend.name}
+        </text>
+        {/* The dot carries the state: muted when stopped, green when running. */}
+        <text fg={statusColor(props.t, status().state)}> {glyph(status().state)}</text>
+      </box>
+      <Show when={endpointOf(status()) ?? (status().state === "stopped" ? undefined : statusWord(status()))}>
         <text fg={props.t.muted} wrapMode="none">
           {endpointOf(status()) ?? statusWord(status())}
         </text>
-      </box>
+      </Show>
       <Show when={"message" in status()}>
         <text fg={props.t.muted} wrapMode="word">
           {(status() as { message: string }).message}
@@ -219,7 +222,7 @@ export function Model(props: { t: Tokens; data: PanelData; stacked?: boolean; on
         when={withModel().length > 0}
         fallback={
           <text fg={props.t.muted} wrapMode="none">
-            no model loaded
+            no model
           </text>
         }
       >
