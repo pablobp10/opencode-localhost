@@ -12,6 +12,9 @@ export type SystemStat = {
   usedMiB: number
   totalMiB: number
   utilization?: number
+  /** Present only when the machine actually has swap (zram on Android). */
+  swapUsedMiB?: number
+  swapTotalMiB?: number
 }
 
 export type LoadedModel = {
@@ -56,6 +59,8 @@ export type BackendPanel = {
   name: string
   status: ProviderStatus
   loaded?: LoadedModel
+  /** Resident memory of the engine process, when it is ours and running. */
+  rssMiB?: number
 }
 
 export type PanelData = {

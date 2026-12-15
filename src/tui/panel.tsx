@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, onCleanup, onMount, untrack, Fo
 import type { Context } from "@opencode/plugin/tui/context"
 import type { BackendPanel, GpuStat, LoadEvent, PanelData, ProviderStatus, SystemStat } from "../shared/types.ts"
 import { gpus } from "./hardware/nvidia.ts"
-import { system } from "./hardware/system.ts"
+import { serverRss, system } from "./hardware/system.ts"
 import { ACTIVE_BACKENDS, BACKENDS, specById } from "./backends.ts"
 import type { Tokens } from "./theme.ts"
 
@@ -60,7 +60,7 @@ export function endpointOf(status: ProviderStatus): string | undefined {
 
 /** Rows the hardware grid renders, so the divider can match its height. */
 export function hardwareRows(data: PanelData) {
-  return data.gpus.length + (data.memory ? 1 : 0)
+  return data.gpus.length + (data.memory ? 1 : 0) + (data.memory?.swapTotalMiB ? 1 : 0)
 }
 
 function DeviceRow(props: { t: Tokens; label: string; stat: GpuStat | SystemStat }) {
@@ -80,17 +80,26 @@ function DeviceRow(props: { t: Tokens; label: string; stat: GpuStat | SystemStat
 export function Hardware(props: { t: Tokens; data: PanelData }) {
   const rows = createMemo(() => {
     const out: { label: string; stat: GpuStat | SystemStat }[] = []
-    for (const gpu of props.data.gpus) out.push({ label: `GPU${gpu.index}`, stat: gpu })
-    if (props.data.memory) out.push({ label: "CPU", stat: props.data.memory })
+    for (const gpu of props.data.gpus) out.push({ label: `gpu${gpu.index}`, stat: gpu })
+    if (props.data.memory) out.push({ label: "cpu", stat: props.data.memory })
+    if (props.data.memory?.swapTotalMiB) {
+      out.push({
+        label: "swap",
+        stat: {
+          usedMiB: props.data.memory.swapUsedMiB ?? 0,
+          totalMiB: props.data.memory.swapTotalMiB,
+        },
+      })
+    }
     return out
   })
   return (
     <Show when={rows().length > 0}>
       <box flexDirection="column">
         <box flexDirection="row">
-          <text fg={props.t.muted}>{"HARDWARE".padEnd(8)}</text>
-          <text fg={props.t.muted}>{"memory".padStart(11)}</text>
-          <text fg={props.t.muted}>{"compute".padStart(9)}</text>
+          <text fg={props.t.muted}>{"dev".padEnd(8)}</text>
+          <text fg={props.t.muted}>{"ram".padStart(11)}</text>
+          <text fg={props.t.muted}>{"load".padStart(9)}</text>
         </box>
         <For each={rows()}>{(row) => <DeviceRow t={props.t} label={row.label} stat={row.stat} />}</For>
       </box>
@@ -113,6 +122,11 @@ function ProviderEntry(props: { t: Tokens; backend: BackendPanel; busy?: boolean
       <Show when={endpointOf(status()) ?? (status().state === "stopped" ? undefined : statusWord(status()))}>
         <text fg={props.t.muted} wrapMode="none">
           {endpointOf(status()) ?? statusWord(status())}
+        </text>
+      </Show>
+      <Show when={props.backend.rssMiB !== undefined}>
+        <text fg={props.t.muted} wrapMode="none">
+          {`rss ${gib(props.backend.rssMiB!)}G`}
         </text>
       </Show>
       <Show when={"message" in status()}>
@@ -295,7 +309,8 @@ async function refresh(context: Context) {
         event?.loading === true
           ? { id: event.model || polled?.id || "", args: polled?.args ?? {}, ...event }
           : polled
-      return { id: backend.id, name: backend.name, status, loaded }
+      const rssMiB = status.state === "running" ? await serverRss(backend.id).catch(() => undefined) : undefined
+      return { id: backend.id, name: backend.name, status, loaded, rssMiB }
     }),
   )
   setData({

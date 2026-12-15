@@ -1,5 +1,7 @@
 import fs from "fs/promises"
 import os from "os"
+import path from "path"
+import { stateDir } from "../../shared/paths.ts"
 import type { SystemStat } from "../../shared/types.ts"
 
 const MIB = 1024 * 1024
@@ -22,7 +24,34 @@ async function meminfo(): Promise<SystemStat | undefined> {
   const total = read("MemTotal")
   const availableKiB = read("MemAvailable")
   if (total === undefined || availableKiB === undefined) return undefined
-  return { usedMiB: Math.round(total - availableKiB), totalMiB: Math.round(total) }
+  const swapTotal = read("SwapTotal")
+  const swapFree = read("SwapFree")
+  return {
+    usedMiB: Math.round(total - availableKiB),
+    totalMiB: Math.round(total),
+    // Android keeps its swap in zram: a nonzero total is the norm there, and
+    // the used part is the signal that the device is tight on memory.
+    ...(swapTotal && swapTotal > 0
+      ? { swapUsedMiB: Math.round(swapTotal - (swapFree ?? 0)), swapTotalMiB: Math.round(swapTotal) }
+      : {}),
+  }
+}
+
+/**
+ * Resident memory of the engine process, in MiB.
+ *
+ * The pidfile is ours (written when the plugin starts the server), but a pid
+ * can be recycled, so the cmdline is checked before trusting /proc/<pid>.
+ */
+export async function serverRss(backend: string): Promise<number | undefined> {
+  const pidText = await fs.readFile(path.join(stateDir(backend), "server.pid"), "utf8").catch(() => undefined)
+  const pid = Number.parseInt((pidText ?? "").trim(), 10)
+  if (!Number.isFinite(pid) || pid <= 0) return undefined
+  const cmdline = await fs.readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => undefined)
+  if (!cmdline?.includes("llama-server")) return undefined
+  const status = await fs.readFile(`/proc/${pid}/status`, "utf8").catch(() => undefined)
+  const rss = status?.match(/^VmRSS:\s+(\d+) kB/m)?.[1]
+  return rss ? Math.round(Number.parseInt(rss, 10) / 1024) : undefined
 }
 
 async function cpuUtilisation(): Promise<number | undefined> {
