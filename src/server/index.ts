@@ -1,5 +1,6 @@
 import type { Backend, DiscoveredModel } from "./backend.ts"
 import { card } from "./cards.ts"
+import { Model, Plugin, Provider } from "@opencode/plugin"
 import * as Lease from "../shared/gpu-lease.ts"
 import fs from "fs/promises"
 import { fileURLToPath } from "url"
@@ -206,6 +207,169 @@ async function register(input: any) {
   }
 }
 
+/**
+ * The v2 half.
+ *
+ * opencode v2 does not read a hooks object back out of setup(): setup(ctx) is
+ * the integration itself. A provider is contributed through
+ * ctx.provider.transform, and the per-request work chat.params used to do
+ * (start the engine, apply sampling) moves to the session "context" hook.
+ *
+ * The legacy hooks below are kept for v1, where setup() returns them.
+ */
+function modelInfo(providerID: Provider.ID, model: DiscoveredModel) {
+  const base = Model.Info.default(providerID, Model.ID.make(model.id))
+  return {
+    ...base,
+    name: model.name,
+    capabilities: {
+      ...base.capabilities,
+      tools: true,
+      input: ["text", ...(model.vision ? ["image"] : []), ...(model.video ? ["video"] : [])],
+      output: ["text"],
+    },
+    limit: {
+      context: model.context,
+      output: outputOf(model),
+      // With an output limit from the card, opencode would otherwise compact at
+      // context - output. With input set it compacts at input - min(20,000, output).
+      ...(card(model.id) ? { input: model.context } : {}),
+    },
+    status: "active" as const,
+    enabled: true,
+  }
+}
+
+async function registerV2(ctx: Plugin.Context) {
+  // Discovery is async and the transform callback is not: walk first, then
+  // publish every backend in one transform so the picker never shows half a list.
+  const entries: Array<{ backend: Backend; models: DiscoveredModel[] }> = []
+  for (const backend of BACKENDS) {
+    const status = await backend.status().catch(() => undefined)
+    if (!status || status.state === "unconfigured" || status.state === "failed") continue
+    const models = await backend.models().catch(() => [])
+    if (models.length === 0) continue
+    for (const model of models) {
+      if (model.video) videoModels.add(`${backend.id}/${model.id}`)
+      const output = outputOf(model)
+      if (output > 32_000) outputs.set(`${backend.id}/${model.id}`, output)
+      if (Object.keys(model.sampling).length > 0) sampling.set(`${backend.id}/${model.id}`, model.sampling)
+    }
+    entries.push({ backend, models })
+  }
+
+  await ctx.provider.transform((editor) => {
+    for (const { backend, models } of entries) {
+      const providerID = Provider.ID.make(backend.id)
+      const info = {
+        ...Provider.Info.empty(providerID),
+        name: backend.providerName,
+        activation: "enabled" as const,
+        package: "@opencode/ai/providers/openai-compatible",
+        settings: {
+          baseURL: backend.baseURL(),
+          // the SDK requires some value; an unauthenticated server ignores it
+          apiKey: backend.apiKey() ?? "local",
+          // a long local generation can exceed opencode's default request timeout
+          timeout: false as const,
+        },
+      }
+      const registered = models.map((model) => modelInfo(providerID, model))
+      const existing = editor.get(backend.id)
+      if (existing) {
+        editor.update(backend.id, (provider) => Object.assign(provider, info))
+        editor.models.set(backend.id, registered)
+      } else {
+        editor.add({ info, models: registered })
+      }
+    }
+  })
+
+  await ctx.session.hook("context", onContext)
+}
+
+/** The mutable request fields the session "context" hook exposes. */
+type RequestContext = {
+  model: { providerID: string; id: string }
+  options: Record<string, any>
+}
+
+/** chat.params, for v2: runs before every request, with the request's model. */
+async function onContext(input: RequestContext) {
+  const providerID = String(input?.model?.providerID ?? "")
+  const backend = BACKENDS.find((item) => item.id === providerID)
+  if (!backend) return
+  const modelID = String(input?.model?.id ?? "")
+
+  // Strata and llama.cpp each need both GPUs. One in use keeps them: a request
+  // for the other is refused, not allowed to stop it mid-answer.
+  const rival = Lease.rival(backend.id)
+  if (rival) {
+    const other = BACKENDS.find((item) => item.id === rival)
+    const age = await Lease.inUse(rival)
+    const serving = age !== undefined ? await other?.loaded().catch(() => undefined) : undefined
+    if (age !== undefined && serving) {
+      throw new Error(
+        `${other!.name} is in use by another session (last request ${Math.round(age / 1000)}s ago, ` +
+          `serving ${serving.id}) and ${backend.name} needs the same GPUs. ` +
+          `Stop ${other!.name} from the panel, or wait until it has been idle ` +
+          `for ${Lease.LEASE_MS / 1000}s.`,
+      )
+    }
+    await Lease.touch(backend.id)
+  }
+
+  // a llama.cpp request while Strata holds the cards would OOM in the router
+  if (backend.id === "llamacpp") {
+    const other = BACKENDS.find((item) => item.id === "strata")
+    const state = await other?.status().catch(() => undefined)
+    if (state && (state.state === "running" || state.state === "starting")) await other!.stop().catch(() => {})
+  }
+
+  // Sending a message is a clear enough signal of intent to bring the engine up.
+  const status = await backend.status().catch(() => undefined)
+  if (backend.ensure) {
+    await backend.ensure(modelID).catch(() => {})
+  } else if (status && status.state === "stopped") {
+    await backend.start().catch(() => {})
+  }
+
+  input.options = input.options ?? {}
+  // Qwen3.5 chat templates default enable_thinking to ON, which is the mode
+  // they are trained in; forcing it off appends an empty think block.
+  if (/qwen3/i.test(modelID) && !/qwen3\.5-4b/i.test(modelID)) {
+    input.options.chat_template_kwargs = {
+      ...((input.options as any).chat_template_kwargs ?? {}),
+      enable_thinking: true,
+      preserve_thinking: true,
+    }
+  }
+  // opencode caps a request at 32,000 output tokens whatever the model's limit
+  const allowance = outputs.get(`${providerID}/${modelID}`)
+  if (allowance) input.options.maxTokens = Math.max(input.options.maxTokens ?? 0, allowance)
+  const values = sampling.get(`${providerID}/${modelID}`)
+  if (!values) return
+  if ("temperature" in values) input.options.temperature = values["temperature"]
+  if ("top_p" in values) input.options.topP = values["top_p"]
+  if ("top_k" in values) input.options.topK = values["top_k"]
+  const extra = { ...values }
+  delete extra["temperature"]
+  delete extra["top_p"]
+  delete extra["top_k"]
+  if (Object.keys(extra).length > 0) Object.assign(input.options, extra)
+}
+
+/**
+ * v1 calls setup() and takes the hooks it returns; v2 calls setup(ctx) and
+ * expects the registration to happen inside. One entry point serves both.
+ */
+async function setup(ctx?: Plugin.Context): Promise<any> {
+  if (!ctx) return server()
+  await registerV2(ctx)
+}
+
+const plugin = Plugin.define({ id: "opencode-localhost", setup })
+
 const server = async () => ({
   config: async (input: any) => {
     await register(input).catch(() => {})
@@ -317,4 +481,4 @@ const server = async () => ({
   },
 })
 
-export default { id: "opencode-localhost", setup: server }
+export default plugin
