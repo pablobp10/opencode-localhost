@@ -92,17 +92,24 @@ export function hardwareRows(data: PanelData) {
   return Math.max(1, data.gpus.length) + (data.memory ? 1 : 0) + (data.memory?.swapTotalMiB ? 1 : 0)
 }
 
+/**
+ * `  6.7/109.0` in GiB. The header carries the unit ("ram GB"), so the cells
+ * are bare numbers; padding each side to 5 keeps the slash in one column.
+ */
+export function memoryCell(usedMiB: number, totalMiB: number) {
+  const amount = (value: number) => gib(value).padStart(5)
+  return `${amount(usedMiB)}/${amount(totalMiB)}`
+}
+
 function DeviceRow(props: { t: Tokens; label: string; stat: GpuStat | SystemStat; load?: string }) {
   const used = () => props.stat.usedMiB
   const total = () => props.stat.totalMiB
   const load = () => props.load ?? (props.stat.utilization === undefined ? "—" : `${props.stat.utilization}%`)
   const cell = (value: string, width: number) => value.slice(0, width).padEnd(width)
-  // 07.6/10.9 and 64.6/64.6 must occupy the same columns.
-  const amount = (value: number) => value.toFixed(1).padStart(4, "0")
   return (
     <box flexDirection="row">
       <text fg={props.t.muted}>{cell(props.label, LABEL_WIDTH)}</text>
-      <text fg={memoryColor(props.t, used(), total())}>{cell(`${amount(used())}/${amount(total())}`, RAM_WIDTH)}</text>
+      <text fg={memoryColor(props.t, used(), total())}>{cell(memoryCell(used(), total()), RAM_WIDTH)}</text>
       <text fg={props.stat.utilization === undefined ? props.t.base : loadColor(props.stat.utilization)}>
         {cell(load(), LOAD_WIDTH)}
       </text>
@@ -143,7 +150,7 @@ export function Hardware(props: { t: Tokens; data: PanelData }) {
       <box flexDirection="column">
         <box flexDirection="row">
           <text fg={props.t.muted}>{"dev".padEnd(LABEL_WIDTH)}</text>
-          <text fg={props.t.muted}>{"ram G".padEnd(RAM_WIDTH)}</text>
+          <text fg={props.t.muted}>{"ram GB".padEnd(RAM_WIDTH)}</text>
           <text fg={props.t.muted}>{"load".padEnd(LOAD_WIDTH)}</text>
         </box>
         <For each={rows()}>{(row) => <DeviceRow t={props.t} label={row.label} stat={row.stat} load={row.load} />}</For>

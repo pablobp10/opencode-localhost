@@ -1,6 +1,6 @@
 {
   "name": "@pablobp10/opencode-localhost",
-  "version": "0.8.8",
+  "version": "0.8.9",
   "description": "Run local models in opencode. llama.cpp as a provider, with live GPU, VRAM and CPU telemetry in the sidebar.",
   "keywords": [
     "opencode",
