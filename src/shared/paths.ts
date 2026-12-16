@@ -30,6 +30,14 @@ export function expandHome(value: string): string {
   return value
 }
 
+/** A list of paths written with the platform delimiter (":" here, ";" on Windows). */
+export function splitPaths(value: string): string[] {
+  return value
+    .split(path.delimiter)
+    .map((part) => expandHome(part.trim()))
+    .filter(Boolean)
+}
+
 /** Written back to config so paths stay readable rather than machine-specific. */
 export function collapseHome(value: string): string {
   const home = os.homedir()

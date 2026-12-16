@@ -1,1 +1,1 @@
-export { scan } from "../src/server/llamacpp/discover.ts"
+export { scanMany } from "../src/server/llamacpp/discover.ts"

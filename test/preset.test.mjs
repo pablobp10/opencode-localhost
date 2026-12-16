@@ -61,7 +61,28 @@ assert.equal(presetValues({ ...limits, budgetMiB: -5000, weightsMiB: 1000 }, { .
 assert.equal(presetValues({ ...limits, budgetMiB: -250, weightsMiB: 1000 }, { ...android, hasFit: false, moe })["n-cpu-moe"], undefined)
 
 // A draft model is passed through for speculative decoding.
-assert.equal(presetValues(limits, { ...android, hasFit: false, draft: "/m/draft.gguf" })["model-draft"], "/m/draft.gguf")
+const draftOnly = presetValues(limits, { ...android, hasFit: false, draft: "/m/draft.gguf" })
+assert.equal(draftOnly["model-draft"], "/m/draft.gguf")
+assert.equal(draftOnly["spec-draft-n-max"], undefined, "the backend's tuned default stands")
+assert.equal(presetValues(limits, { ...android, hasFit: false, draft: "/m/draft.gguf", draftMax: 4 })["spec-draft-n-max"], 4)
+assert.equal(presetValues(limits, { ...android, hasFit: false, draft: "/m/draft.gguf", draftMin: 2 })["spec-draft-n-min"], 2)
+
+// Hybrid KV in f16 is an opt-in, and the preset must match what was budgeted.
+assert.equal(presetValues(limits, { ...android, hasFit: false, kvTypes: { k: "f16", v: "f16" } })["cache-type-k"], "f16")
+
+// A thinking model can be asked to keep thinking off, only when its template
+// has the switch.
+assert.equal(
+  presetValues(limits, { ...android, hasFit: false, thinkingOff: true })["chat-template-kwargs"],
+  '{"enable_thinking":false}',
+)
+
+// The host prompt cache defaults to 8 GiB in llama.cpp: a phone needs less.
+assert.equal(presetValues(limits, { ...android, hasFit: false, cacheRamMiB: 512 })["cache-ram"], 512)
+assert.equal(presetValues(limits, { ...android, hasFit: false })["cache-ram"], undefined)
+
+// A single-slot router: one request at a time.
+assert.equal(presetValues(limits, { ...android, hasFit: false }).parallel, 1)
 
 // A model's own chat template is passed through.
 assert.equal(presetValues(limits, { ...android, hasFit: false, template: "/t/x.jinja" })["chat-template-file"], "/t/x.jinja")

@@ -156,7 +156,7 @@ api-key    =
 | Key | Meaning |
 |---|---|
 | `bin` | path to `llama-server`. Empty means search `$PATH` |
-| `models-dir` | directory to scan for `.gguf` files. Required |
+| `models-dir` | directories to scan for `.gguf` files, separated by `:` (`;` on Windows). Required. The first copy of a file wins |
 | `remote` | use **another machine's** server instead of running one here. See below |
 | `host` | `127.0.0.1` keeps the server on this machine. `0.0.0.0` serves your LAN |
 | `port` | listen port |
@@ -233,6 +233,46 @@ changing it does not cost a reload.
 `ctx-size` is also what opencode compacts against. Set it to what the model
 really loads with, or long conversations will compact far earlier than they
 need to.
+
+A new section is seeded from the model itself and from this machine's free
+memory: `ctx-size` is the model's trained window capped by what weights, KV
+cache (per token, per quantisation) and recurrent state leave free, `n-predict`
+caps one request so a looping model cannot hold the only slot, and samplers come
+from the GGUF's `general.sampling.*` or the architecture's family. MoE models
+that do not fit get `n-cpu-moe`, and a paired draft head enables speculative
+decoding. Existing sections are never touched: edit them if you want a
+different window.
+
+### Tuning
+
+Environment variables read at startup. All optional.
+
+| Variable | Effect |
+|---|---|
+| `MODEL_DEPTH` | how deep to walk the models directories (default 3) |
+| `MMPROJ_DIR` | extra directory to look for vision projectors in |
+| `LLAMA_DEVICE` | `none` forces CPU, `auto` lets llama.cpp pick the GPU, or a device name |
+| `FORCE_GPU` | `1` is the same as `LLAMA_DEVICE=auto` |
+| `LAB_HYBRID_KV_F16` | `1` uses an f16 KV cache for hybrid (attention + recurrent) models |
+| `LAB_THINK` | `on` keeps thinking enabled; otherwise a template with the switch gets `chat-template-kwargs = {"enable_thinking":false}` |
+| `CTX_CAP` / `CTX_MIN` | hard ceiling / floor for the computed context |
+| `CACHE_RAM` | MiB of host prompt cache (default 512 on Android, llama.cpp's 8192 elsewhere) |
+| `DRAFT_MAX` / `DRAFT_MIN` / `DRAFT_P_MIN` | speculative decoding knobs, only written when set |
+| `REASONING_BUDGET` | token budget for thinking (`-1` unrestricted, `0` ends it immediately) |
+
+On Android the default is CPU with 4 threads: the Vulkan backend reserves the
+whole model in shared memory when it activates and measured slower on a phone.
+
+A benchmark can also write `~/.config/opencode/providers/llamacpp/device_policy.json`
+with per-model verdicts, which win over the CPU default:
+
+```json
+{ "by_model": { "Qwen3.8-27B:Q4_K_M": "gpu" }, "by_arch": { "qwen35": "cpu" } }
+```
+
+Compaction is opencode's own setting, not something a plugin can change: to keep
+more history for a big window, set it in `opencode.json` yourself, e.g.
+`"compaction": { "auto": true, "keep": { "tokens": 4096 }, "buffer": 2048 }`.
 
 ## CLI
 

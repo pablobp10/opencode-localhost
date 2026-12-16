@@ -1,7 +1,7 @@
 import fs from "fs/promises"
 import path from "path"
 import * as Ini from "../../shared/ini.ts"
-import { configDir, expandHome, collapseHome } from "../../shared/paths.ts"
+import { configDir, expandHome, collapseHome, splitPaths } from "../../shared/paths.ts"
 
 /**
  * server.ini — ours, not llama.cpp's. We read it and build llama-server's
@@ -44,7 +44,10 @@ api-key =
 
 export type ServerSettings = {
   bin: string
+  /** First models directory: what llama-server is told about. */
   modelsDir: string
+  /** Every models directory, in priority order (":"-separated in the file). */
+  modelsDirs: string[]
   /** host:port of someone else's llama-server. Empty = run one locally. */
   remote: string
   host: string
@@ -56,6 +59,7 @@ export type ServerSettings = {
 const DEFAULTS: ServerSettings = {
   bin: "",
   modelsDir: "",
+  modelsDirs: [],
   remote: "",
   host: "127.0.0.1",
   port: 9337,
@@ -85,9 +89,11 @@ export async function load(): Promise<ServerSettings> {
   const section = Ini.find(Ini.parse(text), "server")
   if (!section) return { ...DEFAULTS }
   const raw = Ini.entries(section)
+  const modelsDirs = splitPaths((raw["models-dir"] ?? "").trim())
   return {
     bin: expandHome((raw["bin"] ?? "").trim()),
-    modelsDir: expandHome((raw["models-dir"] ?? "").trim()),
+    modelsDir: modelsDirs[0] ?? "",
+    modelsDirs,
     // normalised to bare host:port; a bare host gets this backend's default
     // port, or "192.168.1.23" probes port 80 and reads as a dead server
     remote: withDefaultPort((raw["remote"] ?? "").trim().replace(/^https?:\/\//, "").replace(/\/+$/, ""), 9337),

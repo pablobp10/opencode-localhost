@@ -25,6 +25,19 @@ export type PresetOptions = {
   moe?: { layers: number; experts: number; used: number }
   /** A draft model for speculative decoding, paired at discovery. */
   draft?: string
+  /** Draft tokens per step; the backend's default is desktop-sized. */
+  draftMax?: number
+  /** Draft knobs, written only when set. */
+  draftMin?: number
+  draftPMin?: number
+  /** KV cache types the budget was computed with. */
+  kvTypes?: { k: string; v: string }
+  /** Ask the template to keep thinking off (only when it has the switch). */
+  thinkingOff?: boolean
+  /** MiB of host prompt cache; llama.cpp defaults to 8192, desktop-sized. */
+  cacheRamMiB?: number
+  /** Token budget for thinking; -1 unrestricted, 0 ends it immediately. */
+  reasoningBudget?: number
 }
 
 export function presetValues(limits: Limits, options: PresetOptions): PresetValues {
@@ -34,6 +47,13 @@ export function presetValues(limits: Limits, options: PresetOptions): PresetValu
     "batch-size": 256,
     "ubatch-size": 128,
     "cache-reuse": 512,
+    // One slot: the router swaps models rather than serving in parallel, and
+    // a second slot would halve the KV each one gets.
+    parallel: 1,
+  }
+  if (options.kvTypes) {
+    values["cache-type-k"] = options.kvTypes.k
+    values["cache-type-v"] = options.kvTypes.v
   }
 
   if (options.android) {
@@ -72,7 +92,19 @@ export function presetValues(limits: Limits, options: PresetOptions): PresetValu
     if (keep > 0) values["n-cpu-moe"] = keep
   }
 
-  if (options.draft) values["model-draft"] = options.draft
+  if (options.draft) {
+    values["model-draft"] = options.draft
+    // Renamed upstream: draft-max/min are gone, spec-draft-n-max/min are what
+    // this binary reads. Only written when asked for, so its tuned defaults
+    // (3 tokens) stand.
+    if (options.draftMax !== undefined) values["spec-draft-n-max"] = options.draftMax
+    if (options.draftMin !== undefined) values["spec-draft-n-min"] = options.draftMin
+    if (options.draftPMin !== undefined) values["spec-draft-p-min"] = options.draftPMin
+  }
+
+  if (options.thinkingOff) values["chat-template-kwargs"] = '{"enable_thinking":false}'
+  if (options.cacheRamMiB !== undefined) values["cache-ram"] = options.cacheRamMiB
+  if (options.reasoningBudget !== undefined) values["reasoning-budget"] = options.reasoningBudget
 
   if (options.template) values["chat-template-file"] = options.template
   return values

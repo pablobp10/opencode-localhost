@@ -70,6 +70,9 @@ const tight = budgetContext({ ...base, availableMiB: 400 })
 assert.ok(tight.budgetMiB < 0)
 assert.equal(tight.ctx, 8192)
 
+// The minimum is configurable: a smaller model can run with less.
+assert.equal(budgetContext({ ...base, availableMiB: 400, ctxMin: 4096 }).ctx, 4096)
+
 // Recurrent state is real memory and is subtracted from the budget.
 const hybrid = budgetContext({ ...base, availableMiB: 1024, meta: { ...meta, recurrentBytes: 50 * MiB } })
 assert.equal(hybrid.budgetMiB, 404 - 60, "recurrent bytes plus a 20% margin")

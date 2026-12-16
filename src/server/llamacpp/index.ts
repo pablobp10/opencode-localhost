@@ -9,11 +9,13 @@ import type { Backend, DiscoveredModel } from "../backend.ts"
 import * as Server from "./server-ini.ts"
 import * as Lease from "../../shared/gpu-lease.ts"
 import * as Models from "./models-ini.ts"
-import { scan, type LocalModel } from "./discover.ts"
+import { scanMany, type LocalModel } from "./discover.ts"
 import { cachedGgufMeta } from "./gguf.ts"
 import { budgetContext } from "./limits.ts"
 import { presetValues } from "./preset.ts"
 import { isChatModel, samplingFor } from "./classify.ts"
+import { fitMaxCtx } from "./fit.ts"
+import { policyDevice, type DevicePolicy } from "./policy.ts"
 
 /**
  * The llama.cpp backend: find llama-server, start it against models.ini, and
@@ -34,6 +36,33 @@ const POLL_INTERVAL = 400
  * because an existing section always wins and re-reading the GGUF on every
  * poll would be waste.
  */
+const android = () => process.platform === "android" || !!process.env["TERMUX_VERSION"]
+
+/** A positive integer from the environment, or undefined. */
+function num(name: string): number | undefined {
+  const value = Number.parseInt(process.env[name] ?? "", 10)
+  return Number.isFinite(value) && value > 0 ? value : undefined
+}
+
+/** Like num, but -1 and 0 are meaningful for the thinking budget. */
+function reasoningBudget(): number | undefined {
+  const raw = process.env["REASONING_BUDGET"]
+  if (raw === undefined || raw.trim() === "") return undefined
+  const value = Number.parseInt(raw, 10)
+  return Number.isFinite(value) ? value : undefined
+}
+
+/** Measured device verdicts, written by a benchmark; absent is normal. */
+async function devicePolicy(): Promise<DevicePolicy | undefined> {
+  const text = await fs.readFile(path.join(path.dirname(Server.FILE), "device_policy.json"), "utf8").catch(() => undefined)
+  if (!text) return undefined
+  try {
+    return JSON.parse(text) as DevicePolicy
+  } catch {
+    return undefined
+  }
+}
+
 async function presetFor(model: LocalModel): Promise<Models.PresetValues | undefined> {
   const meta = await cachedGgufMeta(model.file)
   if (!meta) return undefined
@@ -44,29 +73,113 @@ async function presetFor(model: LocalModel): Promise<Models.PresetValues | undef
     resolveBin(cfg),
     templateFor(model),
   ])
-  const limits = budgetContext({ meta, fileBytes: stat?.size ?? 0, availableMiB: available })
-  const values = presetValues(limits, {
-    android: process.platform === "android" || !!process.env["TERMUX_VERSION"],
+  // Hybrid models (attention + recurrent state) can misbehave with a
+  // quantised KV cache; f16 is the opt-in escape hatch, and the budget must
+  // use the same type it will launch with.
+  const kvType = meta.recurrentLayers > 0 && process.env["LAB_HYBRID_KV_F16"] === "1" ? "f16" : "q8_0"
+  let device = process.env["LLAMA_DEVICE"] ?? (process.env["FORCE_GPU"] === "1" ? "auto" : undefined)
+  if (!device) {
+    const verdict = policyDevice(await devicePolicy(), model.id, meta.arch)
+    if (verdict === "cpu") device = "none"
+    else if (verdict === "gpu") device = "auto"
+  }
+  const limits = budgetContext({
+    meta,
+    fileBytes: stat?.size ?? 0,
+    availableMiB: available,
+    kType: kvType,
+    vType: kvType,
+    ctxCap: num("CTX_CAP"),
+    ctxMin: num("CTX_MIN"),
+  })
+  const ctx = bin ? await fitContext(model.file, limits.ctx, bin, device, kvType) : limits.ctx
+
+  const values = presetValues({ ...limits, ctx }, {
+    android: android(),
     cores: os.cpus().length,
-    device: process.env["LLAMA_DEVICE"] ?? (process.env["FORCE_GPU"] === "1" ? "auto" : undefined),
+    device,
     hasFit: bin ? await supportsFit(bin) : false,
     template,
     moe: meta.experts > 0 ? { layers: meta.layers, experts: meta.experts, used: meta.expertsUsed } : undefined,
     draft: model.draft,
+    draftMax: num("DRAFT_MAX"),
+    draftMin: num("DRAFT_MIN"),
+    draftPMin: num("DRAFT_P_MIN"),
+    // llama.cpp's 8 GiB host prompt cache is a desktop default; a phone
+    // should keep a fraction of it.
+    cacheRamMiB: android() ? (num("CACHE_RAM") ?? 512) : undefined,
+    reasoningBudget: reasoningBudget(),
+    kvTypes: { k: kvType, v: kvType },
+    thinkingOff: meta.thinkingToggle && process.env["LAB_THINK"] !== "on",
   })
   // The author's sampler advice (or the family's) rides in the same preset.
   for (const [key, value] of Object.entries(samplingFor(meta))) values[key] = value
   return values
 }
 
+function runExit(bin: string, args: string[], timeout = 120_000): Promise<number> {
+  return new Promise((resolve) => {
+    const child = spawn(bin, args, { stdio: "ignore" })
+    const timer = setTimeout(() => child.kill(), timeout)
+    child.on("error", () => {
+      clearTimeout(timer)
+      resolve(-1)
+    })
+    child.on("close", (code) => {
+      clearTimeout(timer)
+      resolve(code ?? -1)
+    })
+  })
+}
+
 /**
- * Chat models under the models directory. The same folder often holds image
- * models, encoders and VAEs; llama-server cannot serve those, so they are
- * dropped here rather than failing later in the picker.
+ * Ask the backend whether the estimated context really fits, and bisect down
+ * when it does not. CPU mode is skipped: the weights are mmap'd and the GPU
+ * fit check does not describe it. Without llama-fit-params installed, the
+ * estimate stands.
  */
-async function localModels(dir: string): Promise<LocalModel[]> {
+async function fitContext(
+  file: string,
+  ctx: number,
+  bin: string,
+  device: string | undefined,
+  kvType: string,
+): Promise<number> {
+  const gpu = device !== undefined ? device !== "none" : !android()
+  if (!gpu) return ctx
+  const fitBin = await findOnPath("llama-fit-params")
+  if (!fitBin) return ctx
+  const base = [
+    "-m", file,
+    "-b", "256",
+    "-ub", "128",
+    "--cache-type-k", kvType,
+    "--cache-type-v", kvType,
+    "--flash-attn", "on",
+    "--fit", "on",
+    "--fit-target", "512",
+  ]
+  if (device && device !== "auto") base.push("--device", device)
+  return fitMaxCtx(
+    async (candidate) => (await runExit(fitBin, [...base, "-c", String(candidate)])) === 0,
+    ctx,
+    8192,
+  )
+}
+
+/**
+ * Chat models under every configured models directory. The same folder often
+ * holds image models, encoders and VAEs; llama-server cannot serve those, so
+ * they are dropped here rather than failing later in the picker.
+ */
+async function localModels(dirs: string[]): Promise<LocalModel[]> {
+  const depth = Number.parseInt(process.env["MODEL_DEPTH"] ?? "", 10)
+  const mmprojDirs = (process.env["MMPROJ_DIR"] ?? "").split(path.delimiter).filter(Boolean)
   const out: LocalModel[] = []
-  for (const model of await scan(dir)) {
+  for (const model of await scanMany(dirs, {
+    depth: Number.isFinite(depth) && depth > 0 ? depth : undefined,
+    mmprojDirs,
+  })) {
     const meta = await cachedGgufMeta(model.file)
     if (meta && !isChatModel(meta)) continue
     out.push(model)
@@ -107,14 +220,18 @@ async function templateFor(model: LocalModel): Promise<string | undefined> {
 }
 
 /** Only $PATH. Guessing at build directories bakes one machine into everyone's. */
-async function onPath(): Promise<string | undefined> {
+async function findOnPath(binary: string): Promise<string | undefined> {
   const dirs = (process.env["PATH"] || "").split(path.delimiter).filter(Boolean)
   for (const dir of dirs) {
-    const candidate = path.join(dir, "llama-server")
+    const candidate = path.join(dir, binary)
     const stat = await fs.stat(candidate).catch(() => undefined)
     if (stat?.isFile()) return candidate
   }
   return undefined
+}
+
+async function onPath(): Promise<string | undefined> {
+  return findOnPath("llama-server")
 }
 
 async function executable(file: string): Promise<boolean> {
@@ -246,7 +363,7 @@ export function create(): Backend {
         hint: `set bin in ${collapseHome(Server.FILE)}`,
       }
     }
-    if (!cfg.modelsDir) {
+    if (cfg.modelsDirs.length === 0) {
       return {
         state: "unconfigured",
         missing: "models-dir",
@@ -306,8 +423,8 @@ export function create(): Backend {
   async function models(): Promise<DiscoveredModel[]> {
     const cfg = await config()
     if (cfg.remote) return remoteModels(cfg)
-    if (!cfg.modelsDir) return []
-    const local = await localModels(cfg.modelsDir)
+    if (cfg.modelsDirs.length === 0) return []
+    const local = await localModels(cfg.modelsDirs)
     if (local.length === 0) return []
     const bin = await resolveBin(cfg)
     const video = bin ? await readsVideo(bin) : false
@@ -341,13 +458,13 @@ export function create(): Backend {
   }
 
   async function launch(cfg: Server.ServerSettings, bin: string): Promise<ProviderStatus> {
-    const local = await localModels(cfg.modelsDir)
+    const local = await localModels(cfg.modelsDirs)
     if (local.length === 0) {
       return {
         state: "unconfigured",
         missing: "models-dir",
         message: "no .gguf files found",
-        hint: collapseHome(cfg.modelsDir),
+        hint: collapseHome(cfg.modelsDirs.join(path.delimiter)),
       }
     }
     const { preset } = await Models.sync(local, presetFor)
@@ -385,7 +502,7 @@ export function create(): Backend {
       // Not ours to start. Report what the remote says and leave it alone.
       if (cfg.remote) return status()
       const bin = await resolveBin(cfg)
-      if (!bin || !cfg.modelsDir) return status()
+      if (!bin || cfg.modelsDirs.length === 0) return status()
       if (await reachable(baseURL(), cfg.apiKey, PROBE_TIMEOUT)) {
         return { state: "running", endpoint: baseURL(), lan: lanAddress() } as ProviderStatus
       }

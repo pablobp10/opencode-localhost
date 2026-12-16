@@ -1,4 +1,5 @@
 import fs from "fs/promises"
+import path from "path"
 import type { Context } from "@opencode/plugin/tui/context"
 import {
   BACKENDS as SPECS,
@@ -8,7 +9,7 @@ import {
   normalizeRemote,
   type BackendSpec,
 } from "../shared/backends.ts"
-import { collapseHome } from "../shared/paths.ts"
+import { collapseHome, splitPaths } from "../shared/paths.ts"
 import { ANDROID, backendById, configById, tuiSupported, type BackendConfig } from "./backends.ts"
 
 /**
@@ -58,6 +59,13 @@ async function promptPath(context: Context, cfg: BackendConfig, title: string, v
   if (looksRemote(text)) {
     const addr = normalizeRemote(text)
     return saved(context, cfg, "remote", addr, `load models from ${addr}`)
+  }
+  if (key === "models-dir") {
+    // Several directories, in priority order, separated by the platform
+    // delimiter: the first copy of a file wins, so internal storage goes first.
+    const dirs = splitPaths(text)
+    if (dirs.length === 0) return
+    return saved(context, cfg, key, dirs.join(path.delimiter), "rescan the directories")
   }
   const resolved = expand(text)
   if (!resolved) return
@@ -154,12 +162,18 @@ async function rows(context: Context): Promise<Row[]> {
 
     // A remote serves its own models; "not set" would be false here.
     if (!settings.remote) {
-      const dir = settings.modelsDir
-      const exists = dir ? await fs.stat(dir).then((s) => s.isDirectory()).catch(() => false) : false
+      const dirs = settings.modelsDirs ?? (settings.modelsDir ? [settings.modelsDir] : [])
+      const missing = []
+      for (const dir of dirs) {
+        if (!(await fs.stat(dir).then((s) => s.isDirectory()).catch(() => false))) missing.push(dir)
+      }
+      const exists = dirs.length > 0 && missing.length === 0
       out.push({
         title: `  ${exists ? OK : MISSING} ${spec.name} models directory`,
-        description: dir ? `${collapseHome(dir)}${exists ? "" : " — not found"}` : "not set — required",
-        run: () => promptPath(context, cfg, `${spec.name} models directory`, dir, "models-dir"),
+        description: dirs.length === 0
+          ? "not set — required"
+          : `${dirs.map(collapseHome).join(path.delimiter)}${exists ? "" : " — not found"}`,
+        run: () => promptPath(context, cfg, `${spec.name} models directory`, dirs.join(path.delimiter), "models-dir"),
       })
     }
 

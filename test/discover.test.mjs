@@ -13,7 +13,9 @@ await build({
   packages: "external",
   logLevel: "silent",
 })
-const { scan } = await import("./discover-bundle.mjs")
+const { scanMany } = await import("./discover-bundle.mjs")
+
+const scan = (root) => scanMany([root])
 
 const dir = mkdtempSync(path.join(tmpdir(), "discover-"))
 function touch(relative) {
@@ -54,5 +56,22 @@ const vis = await scan(path.join(dir, "vis"))
 assert.ok(vis.find((model) => model.id.includes("Qwen3.8-27B")).mmproj?.endsWith("Qwen3.8-27B.mmproj-f16.gguf"))
 assert.ok(vis.find((model) => model.id.includes("Qwen3.5-4B")).mmproj?.endsWith("Qwen3.5-4B.mmproj-f16.gguf"))
 assert.equal(vis.length, 2, "projectors are never models")
+
+// Several model roots: a basename that exists in more than one is kept once,
+// from the first root listed (the internal-storage root is listed first).
+touch("multi1/same.gguf")
+touch("multi2/same.gguf")
+touch("multi2/only2.gguf")
+const roots = [path.join(dir, "multi1"), path.join(dir, "multi2")]
+const many = await scanMany(roots)
+assert.equal(many.length, 2, "the duplicate basename is kept once")
+assert.ok(many.find((model) => model.id.includes("same")).file.startsWith(roots[0]))
+const reversed = await scanMany([...roots].reverse())
+assert.ok(reversed.find((model) => model.id.includes("same")).file.startsWith(roots[1]))
+
+// Depth is bounded, so a deep nested model is only found when asked for.
+touch("deep/a/b/c/d/deep.gguf")
+assert.equal((await scanMany([path.join(dir, "deep")])).length, 0)
+assert.equal((await scanMany([path.join(dir, "deep")], { depth: 4 })).length, 1)
 
 console.log("ok: drafts pair with their target and never become models")

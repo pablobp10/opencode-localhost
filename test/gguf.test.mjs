@@ -111,6 +111,7 @@ assert.equal(meta.sampling.top_k, 20)
 assert.equal(meta.hasChatTemplate, true)
 assert.equal(meta.tools, false, "a plain template advertises no tools")
 assert.equal(meta.thinking, false, "and no thinking switch")
+assert.equal(meta.thinkingToggle, false, "nor a way to turn thinking off")
 
 // A template that renders tools and a thinking switch says so.
 const capable = await readGgufMeta(
@@ -121,6 +122,7 @@ const capable = await readGgufMeta(
 )
 assert.equal(capable.tools, true)
 assert.equal(capable.thinking, true)
+assert.equal(capable.thinkingToggle, true, "enable_thinking is the documented switch")
 // DeltaNet state per recurrent layer: dt_rank*state^2 + (conv-1)*(inner+2*groups*state)
 const perLayer = (32 * 128 * 128 + (4 - 1) * (1024 + 2 * 4 * 128)) * 4
 assert.equal(meta.recurrentBytes, perLayer * 24)

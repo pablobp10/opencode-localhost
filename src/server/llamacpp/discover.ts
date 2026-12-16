@@ -127,14 +127,20 @@ function pairMmproj(modelFile: string, root: string, projectors: Projector[]): s
   return beside.length === 1 ? path.join(beside[0]!.dir, beside[0]!.name) : undefined
 }
 
-async function walk(dir: string, relative: string[], out: Found[], projectors: Projector[]): Promise<void> {
-  if (relative.length > MAX_DEPTH) return
+async function walk(
+  dir: string,
+  relative: string[],
+  out: Found[],
+  projectors: Projector[],
+  depth: number = MAX_DEPTH,
+): Promise<void> {
+  if (relative.length > depth) return
   const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
   const files: string[] = []
   const drafts: string[] = []
   for (const entry of entries) {
     if (entry.isDirectory()) {
-      await walk(path.join(dir, entry.name), [...relative, entry.name], out, projectors)
+      await walk(path.join(dir, entry.name), [...relative, entry.name], out, projectors, depth)
       continue
     }
     if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".gguf")) continue
@@ -157,12 +163,21 @@ async function walk(dir: string, relative: string[], out: Found[], projectors: P
   if (files.length > 0) out.push({ dir, relative, files: files.sort(), drafts })
 }
 
-export async function scan(root: string): Promise<LocalModel[]> {
-  if (!root) return []
-  const found: Found[] = []
-  const projectors: Projector[] = []
-  await walk(root, [], found, projectors)
+/** Mount points where models are read through FUSE: prefer internal storage. */
+const FUSE_PREFIXES = ["/storage/emulated", "/sdcard", "/mnt/media_rw", "/mnt/user", "/mnt/pass_through"]
 
+export function isFusePath(file: string): boolean {
+  return FUSE_PREFIXES.some((prefix) => file.startsWith(prefix))
+}
+
+export type ScanOptions = {
+  /** Directory depth to walk; defaults to MAX_DEPTH. */
+  depth?: number
+  /** Extra directories to look for mmproj projectors in. */
+  mmprojDirs?: string[]
+}
+
+function collect(found: Found[], projectors: Projector[], root: string): LocalModel[] {
   const models: LocalModel[] = []
   const taken = new Set<string>()
   for (const group of found) {
@@ -187,5 +202,57 @@ export async function scan(root: string): Promise<LocalModel[]> {
       })
     }
   }
+  return models
+}
+
+/**
+ * Models under several roots, each kept once by file name.
+ *
+ * The common setup lists internal storage first and a FUSE-mounted download
+ * folder second: the same .gguf appears in both, and the internal copy is the
+ * one worth mmap-ing (no double page cache). A duplicate coming from FUSE
+ * never displaces an internal one, whatever the order.
+ */
+export async function scanMany(roots: string[], options: ScanOptions = {}): Promise<LocalModel[]> {
+  const depth = options.depth && options.depth > 0 ? options.depth : MAX_DEPTH
+  const external: Projector[] = []
+  for (const dir of options.mmprojDirs ?? []) {
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+    for (const entry of entries) {
+      if (entry.isFile() && entry.name.toLowerCase().endsWith(".gguf") && /mmproj/i.test(entry.name)) {
+        external.push({ dir, name: entry.name })
+      }
+    }
+  }
+
+  const byBase = new Map<string, LocalModel>()
+  for (const root of roots) {
+    if (!root) continue
+    const found: Found[] = []
+    const projectors: Projector[] = [...external]
+    await walk(root, [], found, projectors, depth)
+    for (const model of collect(found, projectors, root)) {
+      const base = path.basename(model.file)
+      const previous = byBase.get(base)
+      if (!previous) byBase.set(base, model)
+      else if (isFusePath(previous.file) && !isFusePath(model.file)) byBase.set(base, model)
+    }
+  }
+
+  const models = [...byBase.values()]
+  // Ids are derived per root, so two roots can still produce the same one.
+  const taken = new Set<string>()
+  for (const model of models) {
+    if (taken.has(model.id)) {
+      let n = 2
+      while (taken.has(`${model.id}#${n}`)) n++
+      model.id = `${model.id}#${n}`
+    }
+    taken.add(model.id)
+  }
   return models.sort((a, b) => a.id.localeCompare(b.id))
+}
+
+export async function scan(root: string): Promise<LocalModel[]> {
+  return scanMany([root])
 }

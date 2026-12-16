@@ -36,6 +36,8 @@ export type GgufMeta = {
   tools: boolean
   /** The chat template has a thinking on/off switch. */
   thinking: boolean
+  /** That switch is the documented enable_thinking kwarg. */
+  thinkingToggle: boolean
 }
 
 /** Scalar GGUF types and how many bytes each takes. */
@@ -287,6 +289,7 @@ async function parse(fh: fs.FileHandle): Promise<GgufMeta | undefined> {
     // has a switch for it. Conservative on purpose: absence is "no".
     tools: hasChatTemplate && /tool[_ ]?call|<tool|"tools"/i.test(template as string),
     thinking: hasChatTemplate && /enable_thinking|thinking/i.test(template as string),
+    thinkingToggle: hasChatTemplate && /enable_thinking/i.test(template as string),
   }
 }
 

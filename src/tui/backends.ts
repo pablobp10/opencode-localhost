@@ -44,7 +44,7 @@ export function backendById(id: string): Backend | undefined {
 
 export type BackendConfig = {
   FILE: string
-  load(): Promise<{ bin: string; modelsDir: string; remote: string; host: string; port: number }>
+  load(): Promise<{ bin: string; modelsDir: string; modelsDirs?: string[]; remote: string; host: string; port: number }>
   update(key: "bin" | "models-dir" | "remote", value: string): Promise<void>
   looksRemote(input: string): boolean
 }
