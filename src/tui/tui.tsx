@@ -31,11 +31,11 @@ function HomePanel(props: { context: Context }) {
       </box>
       <Divider color={t().border} rows={hardwareRows(data()) + 1} />
       <box width={PROVIDER_WIDTH} flexShrink={0} flexDirection="column">
-        <Provider t={t()} data={data()} busy={busy()} onToggle={(id) => void toggleServer(props.context, id)} />
+        <Provider t={t()} data={data()} busy={busy()} onToggle={(id) => void toggleServer(props.context, id)} fixed />
       </box>
       <Divider color={t().border} rows={hardwareRows(data()) + 1} />
       <box flexGrow={1} minWidth={20} flexDirection="column">
-        <Model t={t()} data={data()} onChange={() => openModelPicker(props.context)} />
+        <Model t={t()} data={data()} onChange={() => openModelPicker(props.context)} fixed />
       </box>
     </box>
   )

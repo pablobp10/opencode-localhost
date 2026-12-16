@@ -17,8 +17,8 @@ const MIB_PER_GIB = 1024
  * column land on the same line whatever the numbers grow to.
  */
 const LABEL_WIDTH = 4
-const RAM_WIDTH = 11
-const LOAD_WIDTH = 9
+const RAM_WIDTH = 13
+const LOAD_WIDTH = 12
 export const HARDWARE_WIDTH = LABEL_WIDTH + RAM_WIDTH + LOAD_WIDTH
 
 /** Load goes green → yellow → orange → red as it climbs. */
@@ -106,23 +106,27 @@ function DeviceRow(props: { t: Tokens; label: string; stat: GpuStat | SystemStat
   const total = () => props.stat.totalMiB
   const load = () => props.load ?? (props.stat.utilization === undefined ? "—" : `${props.stat.utilization}%`)
   const cell = (value: string, width: number) => value.slice(0, width).padEnd(width)
+  // Right-aligned with two spaces before the divider, so percentages end in
+  // one column whatever their width.
+  const loadCell = () => load().padStart(LOAD_WIDTH - 2) + "  "
   return (
     <box flexDirection="row">
       <text fg={props.t.muted}>{cell(props.label, LABEL_WIDTH)}</text>
       <text fg={memoryColor(props.t, used(), total())}>{cell(memoryCell(used(), total()), RAM_WIDTH)}</text>
       <text fg={props.stat.utilization === undefined ? props.t.base : loadColor(props.stat.utilization)}>
-        {cell(load(), LOAD_WIDTH)}
+        {cell(loadCell(), LOAD_WIDTH)}
       </text>
     </box>
   )
 }
 
-/** ↓in ↑out in MiB/s, short enough to stay inside the load cell. */
-function swapLoad(memory: SystemStat): string | undefined {
-  if (!memory.swapTotalMiB) return undefined
-  const rate = (value: number | undefined) =>
-    value === undefined ? "–" : value >= 10 ? value.toFixed(0) : value.toFixed(1)
-  return `↓${rate(memory.swapInMiBs)} ↑${rate(memory.swapOutMiBs)}`
+/**
+ * ↓in ↑out in MiB/s. Each side is capped at 99.9 and padded to 4 characters,
+ * so the pair is always 11 wide and the numbers line up column by column.
+ */
+export function swapLoad(inMiBs?: number, outMiBs?: number): string {
+  const rate = (value?: number) => (value === undefined ? "–" : Math.min(value, 99.9).toFixed(1)).padStart(4)
+  return `↓${rate(inMiBs)} ↑${rate(outMiBs)}`
 }
 
 export function Hardware(props: { t: Tokens; data: PanelData }) {
@@ -135,8 +139,8 @@ export function Hardware(props: { t: Tokens; data: PanelData }) {
     if (props.data.memory) out.push({ label: "cpu", stat: props.data.memory })
     if (props.data.memory?.swapTotalMiB) {
       out.push({
-        label: "swap",
-        load: swapLoad(props.data.memory),
+        label: "swp",
+        load: swapLoad(props.data.memory.swapInMiBs, props.data.memory.swapOutMiBs),
         stat: {
           usedMiB: props.data.memory.swapUsedMiB ?? 0,
           totalMiB: props.data.memory.swapTotalMiB,
@@ -150,7 +154,7 @@ export function Hardware(props: { t: Tokens; data: PanelData }) {
       <box flexDirection="column">
         <box flexDirection="row">
           <text fg={props.t.muted}>{"dev".padEnd(LABEL_WIDTH)}</text>
-          <text fg={props.t.muted}>{"ram GB".padEnd(RAM_WIDTH)}</text>
+          <text fg={props.t.muted}>{"  ram GB".padEnd(RAM_WIDTH)}</text>
           <text fg={props.t.muted}>{"load".padEnd(LOAD_WIDTH)}</text>
         </box>
         <For each={rows()}>{(row) => <DeviceRow t={props.t} label={row.label} stat={row.stat} load={row.load} />}</For>
@@ -159,11 +163,17 @@ export function Hardware(props: { t: Tokens; data: PanelData }) {
   )
 }
 
-function ProviderEntry(props: { t: Tokens; backend: BackendPanel; busy?: boolean; onToggle?: (id: string) => void }) {
+function ProviderEntry(props: {
+  t: Tokens
+  backend: BackendPanel
+  busy?: boolean
+  onToggle?: (id: string) => void
+  fixed?: boolean
+}) {
   const status = () => props.backend.status
   const actionable = () => status().state === "running" || status().state === "stopped"
   return (
-    <box flexDirection="column">
+    <box flexDirection="column" flexGrow={props.fixed ? 1 : undefined}>
       <box flexDirection="row">
         <text fg={props.t.base} wrapMode="word">
           {props.backend.name}
@@ -186,6 +196,10 @@ function ProviderEntry(props: { t: Tokens; backend: BackendPanel; busy?: boolean
           {(status() as { message: string }).message}
         </text>
       </Show>
+      {/* Fixed footer: the action keeps the bottom row whatever sits above it. */}
+      <Show when={props.fixed}>
+        <box flexGrow={1} />
+      </Show>
       <Show when={props.onToggle && actionable()}>
         <text
           fg={props.busy ? props.t.muted : props.t.primary}
@@ -205,9 +219,10 @@ export function Provider(props: {
   stacked?: boolean
   busy?: string
   onToggle?: (id: string) => void
+  fixed?: boolean
 }) {
   return (
-    <box flexDirection="column">
+    <box flexDirection="column" flexGrow={props.fixed ? 1 : undefined}>
       <Show when={props.stacked}>
         <text fg={props.t.muted}>PROVIDER</text>
       </Show>
@@ -226,6 +241,7 @@ export function Provider(props: {
               backend={backend}
               busy={props.busy === backend.id}
               onToggle={props.onToggle}
+              fixed={props.fixed}
             />
           )}
         </For>
@@ -266,7 +282,7 @@ export function detailOf(backend: BackendPanel) {
   return [first, second].filter(Boolean)
 }
 
-export function Model(props: { t: Tokens; data: PanelData; stacked?: boolean; onChange?: () => void }) {
+export function Model(props: { t: Tokens; data: PanelData; stacked?: boolean; onChange?: () => void; fixed?: boolean }) {
   const withModel = createMemo(() => props.data.backends.filter((backend) => backend.loaded))
   const grouped = createMemo(() => withModel().length > 1)
   // A GPU-less host (CPU-only, Termux) has no gpus[0]; the JSX below is
@@ -276,7 +292,7 @@ export function Model(props: { t: Tokens; data: PanelData; stacked?: boolean; on
     return gpu ? `VRAM ${gib(gpu.usedMiB)}/${gib(gpu.totalMiB)}G` : undefined
   }
   return (
-    <box flexDirection="column">
+    <box flexDirection="column" flexGrow={props.fixed ? 1 : undefined}>
       <Show when={props.stacked}>
         <text fg={props.t.muted}>MODEL</text>
       </Show>
@@ -317,6 +333,10 @@ export function Model(props: { t: Tokens; data: PanelData; stacked?: boolean; on
             </box>
           )}
         </For>
+      </Show>
+      {/* Fixed footer, same rule as the provider column. */}
+      <Show when={props.fixed}>
+        <box flexGrow={1} />
       </Show>
       <Show when={props.onChange}>
         <text fg={props.t.primary} wrapMode="none" onMouseUp={() => props.onChange?.()}>
