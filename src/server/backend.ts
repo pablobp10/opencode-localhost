@@ -36,6 +36,11 @@ export type DiscoveredModel = {
    */
   reasoning?: boolean
   /**
+   * The model's chat template can emit tool calls. Undefined means unknown, and
+   * opencode keeps its default.
+   */
+  tools?: boolean
+  /**
    * What the server reports for this model, when it differs from the id.
    *
    * exl3 keys models by YAML basename (several files can serve one checkpoint)

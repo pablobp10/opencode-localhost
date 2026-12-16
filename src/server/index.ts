@@ -224,7 +224,7 @@ function modelInfo(providerID: Provider.ID, model: DiscoveredModel) {
     name: model.name,
     capabilities: {
       ...base.capabilities,
-      tools: true,
+      tools: model.tools ?? true,
       input: ["text", ...(model.vision ? ["image"] : []), ...(model.video ? ["video"] : [])],
       output: ["text"],
     },

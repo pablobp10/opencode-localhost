@@ -18,6 +18,8 @@ export type LocalModel = {
   file: string
   /** Vision projector beside the weights, if present. */
   mmproj?: string
+  /** Draft head for speculative decoding, when one is clearly this model's. */
+  draft?: string
 }
 
 type Found = {
@@ -25,7 +27,51 @@ type Found = {
   /** Path segments below the models root, for naming. */
   relative: string[]
   files: string[]
-  mmproj?: string
+  drafts: string[]
+}
+
+type Projector = { dir: string; name: string }
+
+/**
+ * A draft/MTP head: speculative-decoding input, never a standalone model.
+ * Named either after its target (Qwen3.8-27B-DFlash2-*) or with a leading
+ * marker (draft-*, mtp-*).
+ */
+const DRAFT = /(?:^(?:mtp|draft|ddraft|dflash)-|[-_.](?:dflash\d?|draft|mtp|ddraft)(?:[-_.]|$))/i
+
+const stem = (name: string) => name.replace(/\.gguf$/i, "").toLowerCase()
+
+/** Draft name with its marker removed, so it can be compared to its target. */
+function draftBase(name: string): string {
+  return stem(name)
+    .replace(/^(?:mtp|draft|ddraft|dflash)[-_.]/, "")
+    .replace(/[-_.](?:dflash\d?|draft|mtp|ddraft).*$/, "")
+}
+
+function commonPrefix(a: string, b: string): number {
+  let i = 0
+  while (i < a.length && i < b.length && a[i] === b[i]) i++
+  return i
+}
+
+/**
+ * Pair drafts with their targets by name prefix. A draft is only assigned when
+ * both sides are unambiguous: two models sharing the prefix would otherwise
+ * both claim it, and loading the wrong draft is worse than loading none.
+ */
+function pairDrafts(files: string[], drafts: string[]): Map<string, string> {
+  const pairs = new Map<string, string>()
+  for (const draft of drafts) {
+    const base = draftBase(draft)
+    const scored = files
+      .map((file) => ({ file, score: commonPrefix(base, stem(file)) }))
+      .filter((entry) => entry.score >= 4)
+      .sort((a, b) => b.score - a.score)
+    if (scored.length === 0) continue
+    if (scored.length > 1 && scored[1]!.score === scored[0]!.score) continue
+    if (!pairs.has(scored[0]!.file)) pairs.set(scored[0]!.file, draft)
+  }
+  return pairs
 }
 
 /** "Qwen3.6-27B-Q6_K.gguf" -> "Q6_K". Multi-shard suffixes stripped first. */
@@ -46,26 +92,61 @@ function nameFor(relative: string[], filename: string, multiple: boolean): strin
   return `${base}:${quant ?? stem}`
 }
 
-async function walk(dir: string, relative: string[], out: Found[]): Promise<void> {
+/**
+ * The vision projector that belongs to a model. Projectors are often kept in a
+ * sibling mmproj/ directory rather than beside the weights, so candidates are
+ * ranked by how close they sit (same dir, its mmproj/, the root, root/mmproj)
+ * and then paired by name prefix. A lone projector in the model's own
+ * directory is still paired, as it always was.
+ */
+function pairMmproj(modelFile: string, root: string, projectors: Projector[]): string | undefined {
+  const dir = path.dirname(modelFile)
+  const model = stem(path.basename(modelFile))
+  const rank = (where: string) =>
+    where === dir
+      ? 0
+      : where === path.join(dir, "mmproj")
+        ? 1
+        : where === root
+          ? 2
+          : where === path.join(root, "mmproj")
+            ? 3
+            : 9
+  const candidates = projectors
+    .map((projector) => {
+      const base = path.basename(projector.name).split(/\.mmproj/i)[0]!.toLowerCase()
+      const prefix = base && (model.startsWith(base) || base.startsWith(model)) ? Math.min(base.length, model.length) : 0
+      return { ...projector, place: rank(projector.dir), prefix }
+    })
+    .filter((candidate) => candidate.place < 9)
+
+  const named = candidates.filter((candidate) => candidate.prefix > 0).sort((a, b) => a.place - b.place || b.prefix - a.prefix)
+  if (named.length > 0) return path.join(named[0]!.dir, named[0]!.name)
+
+  const beside = candidates.filter((candidate) => candidate.place === 0)
+  return beside.length === 1 ? path.join(beside[0]!.dir, beside[0]!.name) : undefined
+}
+
+async function walk(dir: string, relative: string[], out: Found[], projectors: Projector[]): Promise<void> {
   if (relative.length > MAX_DEPTH) return
   const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
   const files: string[] = []
-  let mmproj: string | undefined
+  const drafts: string[] = []
   for (const entry of entries) {
     if (entry.isDirectory()) {
-      await walk(path.join(dir, entry.name), [...relative, entry.name], out)
+      await walk(path.join(dir, entry.name), [...relative, entry.name], out, projectors)
       continue
     }
     if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".gguf")) continue
     if (/mmproj/i.test(entry.name)) {
-      mmproj = entry.name
+      projectors.push({ dir, name: entry.name })
       continue
     }
-    // draft/MTP heads are spec-draft-model inputs, never standalone models.
-    // DFlash drafts are named after their target (Qwen3.8-27B-DFlash2-*), so
-    // match the DFlash marker mid-name too; a real model is named after itself,
-    // never after a drafter.
-    if (/(?:^(?:mtp|draft|dflash|ddraft)-|[-_.]DFlash(?:2)?[-_.])/i.test(entry.name)) continue
+    // draft/MTP heads are spec-draft-model inputs, never standalone models
+    if (DRAFT.test(entry.name)) {
+      drafts.push(entry.name)
+      continue
+    }
     // multi-shard models: only the first shard is passed to llama-server
     if (/-\d{5}-of-\d{5}\.gguf$/i.test(entry.name)) {
       if (entry.name.includes("-00001-of-")) files.push(entry.name)
@@ -73,19 +154,21 @@ async function walk(dir: string, relative: string[], out: Found[]): Promise<void
     }
     files.push(entry.name)
   }
-  if (files.length > 0) out.push({ dir, relative, files: files.sort(), mmproj })
+  if (files.length > 0) out.push({ dir, relative, files: files.sort(), drafts })
 }
 
 export async function scan(root: string): Promise<LocalModel[]> {
   if (!root) return []
   const found: Found[] = []
-  await walk(root, [], found)
+  const projectors: Projector[] = []
+  await walk(root, [], found, projectors)
 
   const models: LocalModel[] = []
   const taken = new Set<string>()
   for (const group of found) {
     // one entry per quant file, so every variant is separately selectable
     const multiple = group.files.length > 1
+    const drafts = pairDrafts(group.files, group.drafts)
     for (const file of group.files) {
       let id = nameFor(group.relative, file, multiple)
       // A flat directory has no path to tell two models apart, so the quant is
@@ -95,10 +178,12 @@ export async function scan(root: string): Promise<LocalModel[]> {
       if (taken.has(id)) id = file.replace(/\.gguf$/i, "")
       if (taken.has(id)) continue
       taken.add(id)
+      const full = path.join(group.dir, file)
       models.push({
         id,
-        file: path.join(group.dir, file),
-        mmproj: group.mmproj ? path.join(group.dir, group.mmproj) : undefined,
+        file: full,
+        mmproj: pairMmproj(full, root, projectors),
+        draft: drafts.has(file) ? path.join(group.dir, drafts.get(file)!) : undefined,
       })
     }
   }

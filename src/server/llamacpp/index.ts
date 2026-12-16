@@ -3,12 +3,17 @@ import path from "path"
 import os from "os"
 import { spawn } from "child_process"
 import { stateDir, collapseHome } from "../../shared/paths.ts"
+import { availableMiB } from "../../shared/memory.ts"
 import type { LoadEvent, LoadedModel, ProviderStatus } from "../../shared/types.ts"
 import type { Backend, DiscoveredModel } from "../backend.ts"
 import * as Server from "./server-ini.ts"
 import * as Lease from "../../shared/gpu-lease.ts"
 import * as Models from "./models-ini.ts"
-import { scan } from "./discover.ts"
+import { scan, type LocalModel } from "./discover.ts"
+import { cachedGgufMeta } from "./gguf.ts"
+import { budgetContext } from "./limits.ts"
+import { presetValues } from "./preset.ts"
+import { isChatModel, samplingFor } from "./classify.ts"
 
 /**
  * The llama.cpp backend: find llama-server, start it against models.ini, and
@@ -22,6 +27,84 @@ const LOG_FILE = path.join(STATE, "server.log")
 const PROBE_TIMEOUT = 1_500
 const START_TIMEOUT = 20_000
 const POLL_INTERVAL = 400
+
+/**
+ * The preset a model gets the first time it is seen: context and flags sized
+ * to this machine. Only asked for when a model has no models.ini section yet,
+ * because an existing section always wins and re-reading the GGUF on every
+ * poll would be waste.
+ */
+async function presetFor(model: LocalModel): Promise<Models.PresetValues | undefined> {
+  const meta = await cachedGgufMeta(model.file)
+  if (!meta) return undefined
+  const cfg = await config()
+  const [stat, available, bin, template] = await Promise.all([
+    fs.stat(model.file).catch(() => undefined),
+    availableMiB().catch(() => undefined),
+    resolveBin(cfg),
+    templateFor(model),
+  ])
+  const limits = budgetContext({ meta, fileBytes: stat?.size ?? 0, availableMiB: available })
+  const values = presetValues(limits, {
+    android: process.platform === "android" || !!process.env["TERMUX_VERSION"],
+    cores: os.cpus().length,
+    device: process.env["LLAMA_DEVICE"] ?? (process.env["FORCE_GPU"] === "1" ? "auto" : undefined),
+    hasFit: bin ? await supportsFit(bin) : false,
+    template,
+    moe: meta.experts > 0 ? { layers: meta.layers, experts: meta.experts, used: meta.expertsUsed } : undefined,
+    draft: model.draft,
+  })
+  // The author's sampler advice (or the family's) rides in the same preset.
+  for (const [key, value] of Object.entries(samplingFor(meta))) values[key] = value
+  return values
+}
+
+/**
+ * Chat models under the models directory. The same folder often holds image
+ * models, encoders and VAEs; llama-server cannot serve those, so they are
+ * dropped here rather than failing later in the picker.
+ */
+async function localModels(dir: string): Promise<LocalModel[]> {
+  const out: LocalModel[] = []
+  for (const model of await scan(dir)) {
+    const meta = await cachedGgufMeta(model.file)
+    if (meta && !isChatModel(meta)) continue
+    out.push(model)
+  }
+  return out
+}
+
+/** --fit is recent: probe the binary once and remember per path. */
+const fitChecks = new Map<string, Promise<boolean>>()
+function supportsFit(bin: string): Promise<boolean> {
+  let check = fitChecks.get(bin)
+  if (!check) {
+    check = new Promise<boolean>((resolve) => {
+      const child = spawn(bin, ["--help"], { stdio: ["ignore", "pipe", "pipe"] })
+      let out = ""
+      child.stdout.on("data", (chunk) => (out += chunk))
+      child.stderr.on("data", (chunk) => (out += chunk))
+      child.on("error", () => resolve(false))
+      child.on("close", () => resolve(out.includes("--fit")))
+      setTimeout(() => child.kill(), 10_000).unref()
+    })
+    fitChecks.set(bin, check)
+  }
+  return check
+}
+
+/** A jinja template that belongs to this model, when one sits beside it. */
+async function templateFor(model: LocalModel): Promise<string | undefined> {
+  const stem = model.file.replace(/\.gguf$/i, "")
+  const candidates = [
+    `${stem}.jinja`,
+    path.join(path.dirname(model.file), "templates", `${path.basename(stem)}.jinja`),
+  ]
+  for (const candidate of candidates) {
+    if ((await fs.stat(candidate).catch(() => undefined))?.isFile()) return candidate
+  }
+  return undefined
+}
 
 /** Only $PATH. Guessing at build directories bakes one machine into everyone's. */
 async function onPath(): Promise<string | undefined> {
@@ -224,24 +307,25 @@ export function create(): Backend {
     const cfg = await config()
     if (cfg.remote) return remoteModels(cfg)
     if (!cfg.modelsDir) return []
-    const local = await scan(cfg.modelsDir)
+    const local = await localModels(cfg.modelsDir)
     if (local.length === 0) return []
     const bin = await resolveBin(cfg)
     const video = bin ? await readsVideo(bin) : false
-    const { names } = await Models.sync(local)
+    const { names } = await Models.sync(local, presetFor)
     const perModel = await Models.settings()
-    return local.map((model) => {
+    return await Promise.all(local.map(async (model) => {
       // the section name governs, so a renamed section keeps its tuned values
       const id = names.get(model.file) ?? model.id
       const entry = perModel[id]
       const context = entry?.context || 32_768
+      const meta = await cachedGgufMeta(model.file)
       return {
         id,
         name: id.split("/").filter(Boolean).at(-1) ?? id,
         context,
-        // thinking models spend the reasoning budget from the output allowance;
-        // half the window, capped, leaves room for a long plan without truncating
-        output: Math.min(32_768, Math.max(4_096, Math.floor(context / 2))),
+        // the preset caps output per request; without a cap, half the window
+        // (bounded) leaves room for a long plan without truncating it
+        output: entry?.output || Math.min(32_768, Math.max(4_096, Math.floor(context / 2))),
         sampling: entry?.sampling ?? {},
         // discovery found an mmproj beside the weights, so the server loads the
         // vision tower and the model can take images. Without this opencode
@@ -249,12 +333,15 @@ export function create(): Backend {
         vision: !!model.mmproj,
         // and video, when the binary decodes it (readsVideo)
         video: !!model.mmproj && video,
+        // what the GGUF's own template says it can do; undefined = unknown
+        reasoning: meta?.thinking,
+        tools: meta?.tools,
       }
-    })
+    }))
   }
 
   async function launch(cfg: Server.ServerSettings, bin: string): Promise<ProviderStatus> {
-    const local = await scan(cfg.modelsDir)
+    const local = await localModels(cfg.modelsDir)
     if (local.length === 0) {
       return {
         state: "unconfigured",
@@ -263,7 +350,7 @@ export function create(): Backend {
         hint: collapseHome(cfg.modelsDir),
       }
     }
-    const { preset } = await Models.sync(local)
+    const { preset } = await Models.sync(local, presetFor)
     await fs.mkdir(STATE, { recursive: true }).catch(() => {})
     const log = await fs.open(LOG_FILE, "a").catch(() => undefined)
     try {

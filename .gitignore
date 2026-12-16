@@ -7,4 +7,4 @@ bun.lock
 dist/
 test/tui-stubbed.mjs
 test/tui-dist-stubbed.mjs
-test/ram-units-bundle.mjs
+test/*-bundle.mjs

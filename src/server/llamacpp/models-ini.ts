@@ -47,6 +47,8 @@ const DEFAULTS: Record<string, string> = {
 export type ModelSettings = {
   context: number
   sampling: Record<string, number>
+  /** n-predict, the per-request output cap; 0 when the preset sets none. */
+  output: number
 }
 
 const SAMPLING_KEYS = ["temp", "top-p", "top-k", "min-p", "repeat-penalty", "presence-penalty"] as const
@@ -61,10 +63,16 @@ const SAMPLING_WIRE: Record<string, string> = {
   "presence-penalty": "presence_penalty",
 }
 
-function section(model: LocalModel): string {
+export type PresetValues = Record<string, string | number | undefined>
+
+function section(model: LocalModel, values: PresetValues = {}): string {
   const lines = [`[${model.id}]`, `model = ${model.file}`]
   if (model.mmproj) lines.push(`mmproj = ${model.mmproj}`)
-  for (const [key, value] of Object.entries(DEFAULTS)) lines.push(`${key} = ${value}`)
+  const merged: PresetValues = { ...DEFAULTS, ...values }
+  for (const [key, value] of Object.entries(merged)) {
+    // undefined removes a default: a CPU-only preset has no gpu-layers.
+    if (value !== undefined) lines.push(`${key} = ${value}`)
+  }
   return lines.join("\n")
 }
 
@@ -83,7 +91,10 @@ export type SyncResult = {
  * duplicate default section beside a hand-tuned one and then read `ctx-size`
  * from the wrong one — silently compacting far below the real window.
  */
-export async function sync(models: LocalModel[]): Promise<SyncResult> {
+export async function sync(
+  models: LocalModel[],
+  presetFor?: (model: LocalModel) => PresetValues | undefined | Promise<PresetValues | undefined>,
+): Promise<SyncResult> {
   const existing = await fs.readFile(FILE, "utf8").catch(() => "")
   const doc = Ini.parse(existing)
   // llama-server opens these paths literally — it does not expand `~`, so a
@@ -124,15 +135,19 @@ export async function sync(models: LocalModel[]): Promise<SyncResult> {
     for (let n = 2; names.has(id); n++) id = `${model.id}#${n}`
     names.add(id)
     resolved.set(model.file, id)
-    added.push(section({ ...model, id }))
+    added.push(section({ ...model, id }, await presetFor?.(model)))
   }
 
   const source = rewrote ? Ini.serialize(doc) : existing
   const body = source.trim().length > 0 ? source.replace(/\s+$/, "") : HEADER
   const next = added.length > 0 ? [body, "", added.join("\n\n"), ""].join("\n") : body + "\n"
 
-  await fs.mkdir(path.dirname(FILE), { recursive: true }).catch(() => {})
-  await fs.writeFile(FILE, next).catch(() => {})
+  // The panel polls this every couple of seconds; an unchanged preset must not
+  // hit the disk (or bump its mtime and wake anyone watching the file).
+  if (next !== existing) {
+    await fs.mkdir(path.dirname(FILE), { recursive: true }).catch(() => {})
+    await fs.writeFile(FILE, next).catch(() => {})
+  }
   return { preset: FILE, names: resolved }
 }
 
@@ -149,6 +164,7 @@ export async function settings(): Promise<Record<string, ModelSettings>> {
   for (const item of Ini.parse(text).sections) {
     const raw = Ini.entries(item)
     const context = Number.parseInt(raw["ctx-size"] ?? "", 10)
+    const output = Number.parseInt(raw["n-predict"] ?? "", 10)
     const sampling: Record<string, number> = {}
     for (const key of SAMPLING_KEYS) {
       const value = Number.parseFloat(raw[key] ?? "")
@@ -157,6 +173,7 @@ export async function settings(): Promise<Record<string, ModelSettings>> {
     out[item.name] = {
       context: Number.isFinite(context) && context > 0 ? context : 0,
       sampling,
+      output: Number.isFinite(output) && output > 0 ? output : 0,
     }
   }
   return out
