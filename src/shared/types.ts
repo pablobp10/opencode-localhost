@@ -15,6 +15,9 @@ export type SystemStat = {
   /** Present only when the machine actually has swap (zram on Android). */
   swapUsedMiB?: number
   swapTotalMiB?: number
+  /** MiB/s paged back in (decompressed) and out (compressed) since the last poll. */
+  swapInMiBs?: number
+  swapOutMiBs?: number
 }
 
 export type LoadedModel = {

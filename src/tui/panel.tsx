@@ -11,6 +11,15 @@ const POLL_MS = 2_000
 const POLL_LOADING_MS = 500
 const MIB_PER_GIB = 1024
 
+/**
+ * Fixed cell widths. Every row is padded to them, so the dividers beside the
+ * column land on the same line whatever the numbers grow to.
+ */
+const LABEL_WIDTH = 4
+const RAM_WIDTH = 11
+const LOAD_WIDTH = 9
+export const HARDWARE_WIDTH = LABEL_WIDTH + RAM_WIDTH + LOAD_WIDTH
+
 function gib(mib: number) {
   return (mib / MIB_PER_GIB).toFixed(1)
 }
@@ -63,28 +72,37 @@ export function hardwareRows(data: PanelData) {
   return data.gpus.length + (data.memory ? 1 : 0) + (data.memory?.swapTotalMiB ? 1 : 0)
 }
 
-function DeviceRow(props: { t: Tokens; label: string; stat: GpuStat | SystemStat }) {
+function DeviceRow(props: { t: Tokens; label: string; stat: GpuStat | SystemStat; load?: string }) {
   const used = () => props.stat.usedMiB
   const total = () => props.stat.totalMiB
+  const load = () => props.load ?? (props.stat.utilization === undefined ? "—" : `${props.stat.utilization}%`)
+  const cell = (value: string, width: number) => value.slice(0, width).padEnd(width)
   return (
     <box flexDirection="row">
-      <text fg={props.t.muted}>{props.label.padEnd(5)}</text>
-      <text fg={memoryColor(props.t, used(), total())}>{`${gib(used())}/${gib(total())}G`.padStart(14)}</text>
-      <text fg={props.t.base}>
-        {(props.stat.utilization === undefined ? "—" : `${props.stat.utilization}%`).padStart(9)}
-      </text>
+      <text fg={props.t.muted}>{cell(props.label, LABEL_WIDTH)}</text>
+      <text fg={memoryColor(props.t, used(), total())}>{cell(`${gib(used())}/${gib(total())}G`, RAM_WIDTH)}</text>
+      <text fg={props.t.base}>{cell(load(), LOAD_WIDTH)}</text>
     </box>
   )
 }
 
+/** ↓in ↑out in MiB/s, short enough to stay inside the load cell. */
+function swapLoad(memory: SystemStat): string | undefined {
+  if (!memory.swapTotalMiB) return undefined
+  const rate = (value: number | undefined) =>
+    value === undefined ? "–" : value >= 10 ? value.toFixed(0) : value.toFixed(1)
+  return `↓${rate(memory.swapInMiBs)} ↑${rate(memory.swapOutMiBs)}`
+}
+
 export function Hardware(props: { t: Tokens; data: PanelData }) {
   const rows = createMemo(() => {
-    const out: { label: string; stat: GpuStat | SystemStat }[] = []
+    const out: { label: string; stat: GpuStat | SystemStat; load?: string }[] = []
     for (const gpu of props.data.gpus) out.push({ label: `gpu${gpu.index}`, stat: gpu })
     if (props.data.memory) out.push({ label: "cpu", stat: props.data.memory })
     if (props.data.memory?.swapTotalMiB) {
       out.push({
         label: "swap",
+        load: swapLoad(props.data.memory),
         stat: {
           usedMiB: props.data.memory.swapUsedMiB ?? 0,
           totalMiB: props.data.memory.swapTotalMiB,
@@ -97,11 +115,11 @@ export function Hardware(props: { t: Tokens; data: PanelData }) {
     <Show when={rows().length > 0}>
       <box flexDirection="column">
         <box flexDirection="row">
-          <text fg={props.t.muted}>{"dev".padEnd(8)}</text>
-          <text fg={props.t.muted}>{"ram".padStart(11)}</text>
-          <text fg={props.t.muted}>{"load".padStart(9)}</text>
+          <text fg={props.t.muted}>{"dev".padEnd(LABEL_WIDTH)}</text>
+          <text fg={props.t.muted}>{"ram".padEnd(RAM_WIDTH)}</text>
+          <text fg={props.t.muted}>{"load".padEnd(LOAD_WIDTH)}</text>
         </box>
-        <For each={rows()}>{(row) => <DeviceRow t={props.t} label={row.label} stat={row.stat} />}</For>
+        <For each={rows()}>{(row) => <DeviceRow t={props.t} label={row.label} stat={row.stat} load={row.load} />}</For>
       </box>
     </Show>
   )

@@ -2,7 +2,7 @@ import { For, Show } from "solid-js"
 import { Plugin } from "@opencode/plugin/tui"
 import type { Context, PanelInput } from "@opencode/plugin/tui/context"
 import { busy, openModelPicker, toggleFirst, toggleServer } from "./actions.ts"
-import { Hardware, Model, Provider, endpointOf, glyph, hardwareRows, statusColor, statusWord, useAutoReload, usePanelData } from "./panel.tsx"
+import { HARDWARE_WIDTH, Hardware, Model, Provider, endpointOf, glyph, hardwareRows, statusColor, statusWord, useAutoReload, usePanelData } from "./panel.tsx"
 import { openSetup } from "./setup.tsx"
 import { tokens } from "./theme.ts"
 
@@ -17,7 +17,6 @@ function Divider(props: { color: any; rows: number }) {
 }
 
 /** Hardware and provider are fixed width; MODEL takes the rest and wraps. */
-const HARDWARE_WIDTH = 28
 const PROVIDER_WIDTH = 17
 
 /** V2 slot: home.footer — the always-on, three-column local strip. */

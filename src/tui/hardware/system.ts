@@ -79,9 +79,53 @@ async function cpuUtilisation(): Promise<number | undefined> {
   return Math.max(0, Math.min(100, Math.round(((totalDelta - idleDelta) / totalDelta) * 100)))
 }
 
+let previousIo: { at: number; pin: number; pout: number } | undefined
+let cachedPageSize: number | undefined
+
+/** AT_PAGESZ from the aux vector: vmstat counts pages, and pages are not always 4 KiB. */
+async function pageSize(): Promise<number> {
+  if (cachedPageSize) return cachedPageSize
+  const auxv = await fs.readFile("/proc/self/auxv").catch(() => undefined)
+  if (auxv) {
+    for (let i = 0; i + 16 <= auxv.length; i += 16) {
+      const type = Number(auxv.readBigUInt64LE(i))
+      const value = Number(auxv.readBigUInt64LE(i + 8))
+      if (type === 0) break
+      if (type === 6 && value > 0) return (cachedPageSize = value)
+    }
+  }
+  return (cachedPageSize = 4096)
+}
+
+/** MiB/s in and out of swap, from the deltas of /proc/vmstat between polls. */
+async function swapIo(): Promise<{ inMiB: number; outMiB: number } | undefined> {
+  const text = await fs.readFile("/proc/vmstat", "utf8").catch(() => undefined)
+  if (!text) return undefined
+  const read = (key: string) => Number.parseInt(text.match(new RegExp(`^${key} (\\d+)$`, "m"))?.[1] ?? "", 10)
+  const pin = read("pswpin")
+  const pout = read("pswpout")
+  if (!Number.isFinite(pin) || !Number.isFinite(pout)) return undefined
+  const now = Date.now()
+  const last = previousIo
+  previousIo = { at: now, pin, pout }
+  if (!last) return undefined
+  const seconds = (now - last.at) / 1000
+  if (seconds <= 0) return undefined
+  const mib = (await pageSize()) / MIB
+  return {
+    inMiB: (Math.max(0, pin - last.pin) * mib) / seconds,
+    outMiB: (Math.max(0, pout - last.pout) * mib) / seconds,
+  }
+}
+
 export async function system(): Promise<SystemStat | undefined> {
   // /proc/meminfo and /proc/stat work on Bionic/Termux too.
   const memory = await meminfo()
   if (!memory) return undefined
-  return { ...memory, utilization: await cpuUtilisation() }
+  const io = await swapIo()
+  return {
+    ...memory,
+    utilization: await cpuUtilisation(),
+    ...(memory.swapTotalMiB && io ? { swapInMiBs: io.inMiB, swapOutMiBs: io.outMiB } : {}),
+  }
 }
