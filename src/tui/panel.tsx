@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, onCleanup, onMount, untrack, For, Show } from "solid-js"
+import { RGBA } from "@opentui/core"
 import type { Context } from "@opencode/plugin/tui/context"
 import type { BackendPanel, GpuStat, LoadEvent, PanelData, ProviderStatus, SystemStat } from "../shared/types.ts"
 import { gpus } from "./hardware/nvidia.ts"
@@ -19,6 +20,23 @@ const LABEL_WIDTH = 4
 const RAM_WIDTH = 11
 const LOAD_WIDTH = 9
 export const HARDWARE_WIDTH = LABEL_WIDTH + RAM_WIDTH + LOAD_WIDTH
+
+/** Load goes green → yellow → orange → red as it climbs. */
+const LOAD_COLORS = [
+  RGBA.fromHex("#50fa7b"),
+  RGBA.fromHex("#f1fa8c"),
+  RGBA.fromHex("#ffb86c"),
+  RGBA.fromHex("#ff5555"),
+  RGBA.fromHex("#ffffff"),
+]
+
+function loadColor(value: number): RGBA {
+  if (value <= 0) return LOAD_COLORS[4]!
+  if (value < 50) return LOAD_COLORS[0]!
+  if (value < 75) return LOAD_COLORS[1]!
+  if (value < 90) return LOAD_COLORS[2]!
+  return LOAD_COLORS[3]!
+}
 
 function gib(mib: number) {
   return (mib / MIB_PER_GIB).toFixed(1)
@@ -69,7 +87,9 @@ export function endpointOf(status: ProviderStatus): string | undefined {
 
 /** Rows the hardware grid renders, so the divider can match its height. */
 export function hardwareRows(data: PanelData) {
-  return data.gpus.length + (data.memory ? 1 : 0) + (data.memory?.swapTotalMiB ? 1 : 0)
+  // The gpu row is always drawn (zeros without a GPU), so the panel keeps its
+  // height instead of growing when one appears.
+  return Math.max(1, data.gpus.length) + (data.memory ? 1 : 0) + (data.memory?.swapTotalMiB ? 1 : 0)
 }
 
 function DeviceRow(props: { t: Tokens; label: string; stat: GpuStat | SystemStat; load?: string }) {
@@ -77,11 +97,15 @@ function DeviceRow(props: { t: Tokens; label: string; stat: GpuStat | SystemStat
   const total = () => props.stat.totalMiB
   const load = () => props.load ?? (props.stat.utilization === undefined ? "—" : `${props.stat.utilization}%`)
   const cell = (value: string, width: number) => value.slice(0, width).padEnd(width)
+  // 07.6/10.9 and 64.6/64.6 must occupy the same columns.
+  const amount = (value: number) => value.toFixed(1).padStart(4, "0")
   return (
     <box flexDirection="row">
       <text fg={props.t.muted}>{cell(props.label, LABEL_WIDTH)}</text>
-      <text fg={memoryColor(props.t, used(), total())}>{cell(`${gib(used())}/${gib(total())}G`, RAM_WIDTH)}</text>
-      <text fg={props.t.base}>{cell(load(), LOAD_WIDTH)}</text>
+      <text fg={memoryColor(props.t, used(), total())}>{cell(`${amount(used())}/${amount(total())}`, RAM_WIDTH)}</text>
+      <text fg={props.stat.utilization === undefined ? props.t.base : loadColor(props.stat.utilization)}>
+        {cell(load(), LOAD_WIDTH)}
+      </text>
     </box>
   )
 }
@@ -97,7 +121,10 @@ function swapLoad(memory: SystemStat): string | undefined {
 export function Hardware(props: { t: Tokens; data: PanelData }) {
   const rows = createMemo(() => {
     const out: { label: string; stat: GpuStat | SystemStat; load?: string }[] = []
-    for (const gpu of props.data.gpus) out.push({ label: `gpu${gpu.index}`, stat: gpu })
+    const gpus = props.data.gpus.length > 0 ? props.data.gpus : [{ index: 0, usedMiB: 0, totalMiB: 0, utilization: 0 }]
+    for (const gpu of gpus) {
+      out.push({ label: gpus.length > 1 ? `gpu${gpu.index}` : "gpu", stat: gpu })
+    }
     if (props.data.memory) out.push({ label: "cpu", stat: props.data.memory })
     if (props.data.memory?.swapTotalMiB) {
       out.push({
@@ -116,7 +143,7 @@ export function Hardware(props: { t: Tokens; data: PanelData }) {
       <box flexDirection="column">
         <box flexDirection="row">
           <text fg={props.t.muted}>{"dev".padEnd(LABEL_WIDTH)}</text>
-          <text fg={props.t.muted}>{"ram".padEnd(RAM_WIDTH)}</text>
+          <text fg={props.t.muted}>{"ram G".padEnd(RAM_WIDTH)}</text>
           <text fg={props.t.muted}>{"load".padEnd(LOAD_WIDTH)}</text>
         </box>
         <For each={rows()}>{(row) => <DeviceRow t={props.t} label={row.label} stat={row.stat} load={row.load} />}</For>
@@ -206,7 +233,7 @@ function bar(fraction: number) {
   return "█".repeat(filled) + "░".repeat(10 - filled)
 }
 
-export function detailOf(backend: BackendPanel, throughput?: number) {
+export function detailOf(backend: BackendPanel) {
   const model = backend.loaded
   if (!model) return []
   if (model.loading) {
@@ -215,22 +242,21 @@ export function detailOf(backend: BackendPanel, throughput?: number) {
     return [line, model.stage ?? ""].filter(Boolean)
   }
   const args = model.args
-  const first: string[] = []
-  const second: string[] = []
   // llama.cpp reports launch argv; TabbyAPI/others report server-side names.
-  if (args["ctx-size"]) first.push(`${args["ctx-size"]} ctx`)
-  else if (args["context"]) first.push(`${args["context"]} ctx`)
-  if (args["cache-type-k"]) first.push(`${args["cache-type-k"]} KV`)
-  else if (args["cache"]) first.push(`KV ${args["cache"]}`)
-
-  if (args["gpu-layers"]) second.push(`ngl ${args["gpu-layers"]}`)
-  if (args["n-gpu-layers"]) second.push(`ngl ${args["n-gpu-layers"]}`)
-  if (args["tensor-split"]) second.push(`split ${args["tensor-split"]}`)
-  if (args["slots"]) second.push(`${args["slots"]} slots`)
-  if (args["draft"]) second.push(args["draft"])
-  if (args["threads"]) second.push(`${args["threads"]} threads`)
-  if (throughput) second.push(`${throughput.toFixed(1)} tok/s`)
-  return [first.join(" · "), second.join(" · ")].filter(Boolean)
+  const ctx = args["ctx-size"] ?? args["context"]
+  const kv = args["cache-type-k"] ?? args["cache"]
+  const ngl = args["gpu-layers"] ?? args["n-gpu-layers"]
+  const first = [ctx ? `${ctx} ctx` : "", kv ? `${kv} KV` : ""].filter(Boolean).join(" · ")
+  const second = [
+    ngl ? `ngl ${ngl}` : "",
+    args["tensor-split"] ? `split ${args["tensor-split"]}` : "",
+    args["slots"] ? `${args["slots"]} slots` : "",
+    args["draft"] ?? "",
+    args["threads"] ? `${args["threads"]} threads` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ")
+  return [first, second].filter(Boolean)
 }
 
 export function Model(props: { t: Tokens; data: PanelData; stacked?: boolean; onChange?: () => void }) {
@@ -274,7 +300,7 @@ export function Model(props: { t: Tokens; data: PanelData; stacked?: boolean; on
               >
                 {backend.loaded!.loading ? `◐ ${backend.loaded!.id}` : backend.loaded!.id}
               </text>
-              <For each={detailOf(backend, props.data.throughput)}>
+              <For each={detailOf(backend)}>
                 {(line) => (
                   <text fg={props.t.muted} wrapMode="word">
                     {line}
