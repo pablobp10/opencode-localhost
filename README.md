@@ -275,6 +275,18 @@ Compaction is opencode's own setting, not something a plugin can change: to keep
 more history for a big window, set it in `opencode.json` yourself, e.g.
 `"compaction": { "auto": true, "keep": { "tokens": 4096 }, "buffer": 2048 }`.
 
+### Checking tool calling
+
+`/toolcheck` (or `ctrl+p` → *Local models: check tool calling*) probes one
+model: a control chat, a single tool call, a chat with three tools, and a
+stress prompt with five tools and an agent-shaped request. Each probe loads the
+model, so expect minutes on a phone; it is never run automatically.
+
+The verdict goes to `toolcheck.json` beside `server.ini` and is applied the next
+time models are registered: a model that fails stops advertising tools, one that
+passes keeps them even if its template looks text-only. `TOOLCHECK_TRIES`
+retries a flaky probe (default 1).
+
 ## CLI
 
 `localhostctl` controls the same servers from a terminal or a script — no

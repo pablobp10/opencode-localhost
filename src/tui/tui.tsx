@@ -2,9 +2,11 @@ import { For, Show } from "solid-js"
 import { Plugin } from "@opencode/plugin/tui"
 import type { Context, PanelInput } from "@opencode/plugin/tui/context"
 import { busy, openModelPicker, toggleFirst, toggleServer } from "./actions.ts"
+import { ACTIVE_BACKENDS } from "./backends.ts"
 import { HARDWARE_WIDTH, Hardware, Model, Provider, endpointOf, glyph, hardwareRows, statusColor, statusWord, useAutoReload, usePanelData } from "./panel.tsx"
 import { openSetup } from "./setup.tsx"
 import { tokens } from "./theme.ts"
+import { checkTools, writeCheck } from "../server/llamacpp/toolcheck.ts"
 
 /** One `│` per row, so the rule spans the whole block rather than its first line. */
 function Divider(props: { color: any; rows: number }) {
@@ -19,8 +21,7 @@ function Divider(props: { color: any; rows: number }) {
 /** Hardware and provider are fixed width; MODEL takes the rest and wraps. */
 const PROVIDER_WIDTH = 17
 
-/** V2 slot: home.footer — the always-on, three-column local strip. */
-function HomePanel(props: { context: Context }) {
+/** V2 slot: home.footer — the always-on, three-column local strip. */function HomePanel(props: { context: Context }) {
   const t = () => tokens(props.context.theme)
   const data = usePanelData(props.context)
   useAutoReload(props.context, data)
@@ -98,6 +99,50 @@ function DetailsPanel(props: { context: Context; panel: PanelInput }) {
   )
 }
 
+/**
+ * Tool-calling check for one model, on demand.
+ *
+ * Never automatic: each probe loads the model, which on a phone takes minutes.
+ * The verdict is stored next to server.ini and read back when models are
+ * registered, so a model that fails stops advertising tools.
+ */
+async function runToolcheck(context: Context) {
+  const backend = ACTIVE_BACKENDS[0]
+  if (!backend) {
+    context.ui.toast.show({ message: "no local backend available", variant: "info" })
+    return
+  }
+  const models = await backend.models().catch(() => [])
+  if (models.length === 0) {
+    context.ui.toast.show({ message: "no models found", variant: "info" })
+    return
+  }
+  const choice = await context.ui.dialog.select<string>({
+    title: "Tool calling check",
+    options: models.map((model) => ({
+      title: model.name,
+      value: model.id,
+      description: `${model.context} ctx`,
+    })),
+  })
+  if (!choice) return
+
+  context.ui.toast.show({ message: `checking ${choice} — the model may load…`, variant: "info" })
+  await backend.start().catch(() => undefined)
+  const tries = Number.parseInt(process.env["TOOLCHECK_TRIES"] ?? "", 10)
+  const result = await checkTools({
+    baseURL: backend.baseURL(),
+    model: choice,
+    apiKey: backend.apiKey(),
+    tries: Number.isFinite(tries) && tries > 0 ? tries : 1,
+  })
+  await writeCheck(choice, result)
+  context.ui.toast.show({
+    message: `${choice}: ${result.verdict} — ${result.reason}`,
+    variant: result.verdict === "none" ? "warning" : "info",
+  })
+}
+
 export default Plugin.define({
   id: "opencode-localhost.cli",
   setup(context) {
@@ -136,6 +181,14 @@ export default Plugin.define({
                   context.ui.toast.show({ message: "open a session first", variant: "info" })
                 }
               },
+            },
+            {
+              id: "localhost.toolcheck",
+              title: "Local models: check tool calling",
+              group: "Local models",
+              palette: true,
+              slash: { name: "localhost-toolcheck", aliases: ["toolcheck"] },
+              run: () => void runToolcheck(context),
             },
           ],
         }))

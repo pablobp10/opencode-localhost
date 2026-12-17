@@ -11,29 +11,37 @@ const dist = readFileSync(new URL("../dist/tui.js", import.meta.url), "utf8").re
 writeFileSync(new URL("./tui-dist-stubbed.mjs", import.meta.url), dist)
 const distBuild = (await import("./tui-dist-stubbed.mjs")).default
 
-const ctx = () => ({
-  theme: {
-    text: {
-      base: {},
-      muted: {},
-      faint: {},
-      action: { primary: { base: {} } },
-      feedback: {
-        success: { base: {} },
-        warning: { base: {} },
-        error: { base: {} },
+const ctx = () => {
+  const commands = []
+  return {
+    commands,
+    theme: {
+      text: {
+        base: {},
+        muted: {},
+        faint: {},
+        action: { primary: { base: {} } },
+        feedback: {
+          success: { base: {} },
+          warning: { base: {} },
+          error: { base: {} },
+        },
+      },
+      border: { base: {} },
+    },
+    ui: {
+      slot: () => () => {},
+      router: { current: () => ({ type: "home" }) },
+      toast: { show() {} },
+      panel: { open: () => true },
+    },
+    keymap: {
+      layer(fn) {
+        commands.push(...(fn()?.commands ?? []))
       },
     },
-    border: { base: {} },
-  },
-  ui: {
-    slot: () => () => {},
-    router: { current: () => ({ type: "home" }) },
-    toast: { show() {} },
-    panel: { open: () => true },
-  },
-  keymap: { layer() {} },
-})
+  }
+}
 
 function captureSlots(plugin) {
   const slots = {}
@@ -43,15 +51,21 @@ function captureSlots(plugin) {
     return () => {}
   }
   const cleanup = plugin.setup(context)
-  return { slots, cleanup }
+  return { slots, context, cleanup }
 }
 
 for (const [name, plugin] of [
   ["source build", sourceBuild],
   ["shipped dist", distBuild],
 ]) {
-  const { slots, cleanup } = captureSlots(plugin)
+  const { slots, context, cleanup } = captureSlots(plugin)
   createRoot(() => {
+    // The command layer registers the tool-calling check (and the rest).
+    assert.doesNotThrow(() => slots["app"](), `${name}: app slot`)
+    assert.ok(
+      context.commands.some((command) => command.id === "localhost.toolcheck"),
+      `${name}: toolcheck command registered`,
+    )
     // Termux / CPU-only hosts report zero GPUs; the initial snapshot is empty too.
     assert.doesNotThrow(() => slots["home.footer"](), `${name}: home.footer with zero GPUs`)
     assert.doesNotThrow(() => slots["sidebar.content"](), `${name}: sidebar.content with zero GPUs`)

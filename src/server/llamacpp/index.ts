@@ -16,6 +16,7 @@ import { presetValues } from "./preset.ts"
 import { isChatModel, samplingFor } from "./classify.ts"
 import { fitMaxCtx } from "./fit.ts"
 import { policyDevice, type DevicePolicy } from "./policy.ts"
+import { readChecks } from "./toolcheck.ts"
 
 /**
  * The llama.cpp backend: find llama-server, start it against models.ini, and
@@ -430,6 +431,9 @@ export function create(): Backend {
     const video = bin ? await readsVideo(bin) : false
     const { names } = await Models.sync(local, presetFor)
     const perModel = await Models.settings()
+    // A measured verdict beats the template's guess: the template says tools
+    // are rendered, the check says they work.
+    const checks = await readChecks()
     return await Promise.all(local.map(async (model) => {
       // the section name governs, so a renamed section keeps its tuned values
       const id = names.get(model.file) ?? model.id
@@ -452,7 +456,7 @@ export function create(): Backend {
         video: !!model.mmproj && video,
         // what the GGUF's own template says it can do; undefined = unknown
         reasoning: meta?.thinking,
-        tools: meta?.tools,
+        tools: checks[id]?.verdict === "none" ? false : checks[id]?.verdict === "supports" ? true : meta?.tools,
       }
     }))
   }
