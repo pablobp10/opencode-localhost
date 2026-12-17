@@ -162,6 +162,7 @@ api-key    =
 | `port` | listen port |
 | `models-max` | how many models may occupy VRAM at once. `1` swaps instead of stacking |
 | `api-key` | when set, `llama-server` enforces bearer auth |
+| `extra-args` | any other `llama-server` flag, appended verbatim (e.g. `--metrics --no-webui`). Per-model flags go in `models.ini` |
 
 #### Serving other machines
 

@@ -31,6 +31,9 @@ const TEMPLATE = `# llama-server settings for opencode-localhost.
 #               here, e.g. fedora.local:9337. When set, bin/models-dir/host/port
 #               are ignored and nothing is started or stopped locally — the
 #               model list comes from that server.
+#   extra-args  any other llama-server flag, appended verbatim to the command
+#               line, e.g. --metrics --no-webui. Per-model flags belong in
+#               models.ini instead.
 
 [server]
 bin =
@@ -40,6 +43,7 @@ host = 127.0.0.1
 port = 9337
 models-max = 1
 api-key =
+extra-args =
 `
 
 export type ServerSettings = {
@@ -54,6 +58,8 @@ export type ServerSettings = {
   port: number
   modelsMax: number
   apiKey: string
+  /** Raw llama-server flags, appended to argv. */
+  extraArgs: string
 }
 
 const DEFAULTS: ServerSettings = {
@@ -65,6 +71,7 @@ const DEFAULTS: ServerSettings = {
   port: 9337,
   modelsMax: 1,
   apiKey: "",
+  extraArgs: "",
 }
 
 function number(value: string | undefined, fallback: number) {
@@ -101,6 +108,7 @@ export async function load(): Promise<ServerSettings> {
     port: number(raw["port"], DEFAULTS.port),
     modelsMax: number(raw["models-max"], DEFAULTS.modelsMax),
     apiKey: (raw["api-key"] ?? "").trim(),
+    extraArgs: (raw["extra-args"] ?? "").trim(),
   }
 }
 
@@ -143,5 +151,8 @@ export function argv(settings: ServerSettings, preset: string): string[] {
     "--port",
     String(settings.port),
     ...(settings.apiKey ? ["--api-key", settings.apiKey] : []),
+    // Everything else the user wants: one whitespace-separated token per argv
+    // entry, so --flag value pairs work as written on the command line.
+    ...settings.extraArgs.split(/\s+/).filter(Boolean),
   ]
 }
